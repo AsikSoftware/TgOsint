@@ -115,8 +115,17 @@ class Клиент:
 
     # ---------- действия ----------
     def машине_обновиться(self, kiosk_id: int) -> dict:
+        return self._приказ(kiosk_id, "обновиться")
+
+    def машине_настройки(self, kiosk_id: int) -> dict:
+        return self._приказ(kiosk_id, "настройки")
+
+    def машину_перезапустить(self, kiosk_id: int) -> dict:
+        return self._приказ(kiosk_id, "перезапуститься")
+
+    def _приказ(self, kiosk_id: int, команда: str) -> dict:
         return self._запрос("POST", f"/api/admin/machines/{int(kiosk_id)}/command",
-                            {"команда": "обновиться"})
+                            {"команда": команда})
 
     def машина_доступ(self, kiosk_id: int, работает: bool) -> dict:
         return self._запрос("POST", f"/api/admin/machines/{int(kiosk_id)}/active",

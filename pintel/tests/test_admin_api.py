@@ -436,3 +436,46 @@ def test_nobody_locks_himself_out(client):
     ответ = client.post(f"/api/admin/people/{свой['id']}/access", json={"доступ": False},
                         headers=токен)
     assert ответ.status_code == 400
+
+
+def test_the_build_shown_is_the_release_tag_not_the_package_version(db):
+    """В колонке «сборка» должна стоять метка релиза, а не версия пакета.
+
+    Версия пакета (`0.9.0`) одна на все кассы: до 30.11.2026 там была именно она, и вопрос
+    «доехала ли починка до точек» по программе не решался вовсе — выглядело однородно."""
+    данные = _сервер()["данные"]
+    т = точка(db, "Озен Зиба")
+    k = касса(db, т, "Revision-PC")
+    k.version, k.status = "0.9.0", {"сборка": "doctor-120", "драйвер": True}
+    db.commit()
+
+    машина = [м for м in данные.компьютеры(db) if м["id"] == k.id][0]
+    assert машина["сборка"] == "doctor-120"
+    assert [p for p in данные.точки(db) if p["id"] == т.id][0]["сборка"] == "doctor-120"
+
+
+def test_an_old_kiosk_without_a_tag_still_shows_something(db):
+    """Касса старой сборки метку не присылает — пусть видно хотя бы версию пакета, иначе
+    машина выглядит так, будто про неё вообще ничего не известно."""
+    данные = _сервер()["данные"]
+    k = касса(db, точка(db, "Томирис"), "DESKTOP-QRB1ON8")
+    k.version, k.status = "0.9.0", {"драйвер": True}
+    db.commit()
+    assert [м for м in данные.компьютеры(db) if м["id"] == k.id][0]["сборка"] == "0.9.0"
+
+
+def test_only_the_orders_the_kiosk_understands_are_accepted(client):
+    """Приказов машине три, и ровно они. Приказ, которого касса не знает, она запишет в
+    журнал и ничего не сделает — а владелец будет думать, что велел."""
+    r = client.post("/api/admin/login", json={"логин": "vladelec", "пароль": "admin123"})
+    токен = {"x-admin-token": r.json()["токен"]}
+    машины = client.get("/api/admin/machines", headers=токен).json()["компьютеры"]
+    if not машины:
+        pytest.skip("в этой базе нет машин — проверять приказ не на чем")
+    ид = машины[0]["id"]
+    for приказ in ("обновиться", "настройки", "перезапуститься"):
+        ответ = client.post(f"/api/admin/machines/{ид}/command", headers=токен,
+                            json={"команда": приказ})
+        assert ответ.status_code == 200 and ответ.json()["команда"] == приказ, приказ
+    assert client.post(f"/api/admin/machines/{ид}/command", headers=токен,
+                       json={"команда": "станцуй"}).status_code == 400

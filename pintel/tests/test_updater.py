@@ -207,3 +207,75 @@ def test_the_exe_icon_is_in_the_form_windows_shows():
         if not png:
             assert данные[:4] == (40).to_bytes(4, "little"), f"кадр {сторона}: нет заголовка BMP"
             assert len(данные) == 40 + сторона * сторона * 4 + ((сторона + 31) // 32) * 4 * сторона
+
+
+def test_a_dead_token_does_not_lock_the_point_on_an_old_build(monkeypatch):
+    """Токен в настройках не принят — спрашиваем без него, а не замираем.
+
+    27–30.11.2026: токен обновления в настройках просрочился, и ВСЕ четырнадцать касс четыре
+    дня отвечали «GitHub ответил 401». Вылечить это обновлением нельзя — обновление и есть
+    то, что токен не даёт забрать. Релизы лежат в открытом репозитории, спросить их можно и
+    без ключа, поэтому негодный токен обязан просто отбрасываться."""
+    спросили = []
+
+    def отдать(url, headers=None, **k):
+        спросили.append(dict(headers or {}))
+        if "Authorization" in (headers or {}):
+            return httpx.Response(401, json={"message": "Bad credentials"})
+        return httpx.Response(200, json=релиз())
+
+    monkeypatch.setattr(httpx, "get", отдать)
+    итог = updater.проверить("AsikSoftware/TgOsint", "ghp_просрочен", АРХИВ, свой="doctor-45")
+    assert итог["есть"] is True, итог
+    assert итог.get("токен_не_принят") is True, "касса должна сказать это в журнал"
+    assert len(спросили) == 2 and "Authorization" not in спросили[1]
+
+
+def test_a_good_token_is_not_thrown_away(monkeypatch):
+    """Отказ от токена — только на 401. Иначе закрытый репозиторий перестал бы читаться
+    вовсе, а про настоящую беду с доступом никто бы не узнал."""
+    спросили = []
+
+    def отдать(url, headers=None, **k):
+        спросили.append(dict(headers or {}))
+        return httpx.Response(200, json=релиз())
+
+    monkeypatch.setattr(httpx, "get", отдать)
+    итог = updater.проверить("AsikSoftware/TgOsint", "ghp_живой", АРХИВ, свой="doctor-45")
+    assert итог["есть"] is True and "токен_не_принят" not in итог
+    assert len(спросили) == 1 and спросили[0]["Authorization"] == "Bearer ghp_живой"
+
+
+def test_the_archive_is_downloaded_without_the_dead_token_too(tmp_path, monkeypatch):
+    """Проверка обошлась без токена — скачивание обязано тоже. Иначе точка увидит новую
+    сборку, напишет «ставим» и сорвётся на 401 при скачивании, каждые 15 минут."""
+    спросили = []
+
+    class Поток:
+        def __init__(self, код, тело=b""):
+            self.status_code, self._тело = код, тело
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise httpx.HTTPStatusError("отказ", request=None, response=None)
+
+        def iter_bytes(self, _=None):
+            yield self._тело
+
+    def поток(метод, url, headers=None, **k):
+        спросили.append(dict(headers or {}))
+        if "Authorization" in (headers or {}):
+            return Поток(401)
+        return Поток(200, "тут был бы архив".encode("utf-8"))
+
+    monkeypatch.setattr(httpx, "stream", поток)
+    куда = str(tmp_path / "update" / "doctor-46.zip")
+    assert updater.скачать("https://api.github.com/a/1", "ghp_просрочен", куда) == куда
+    assert open(куда, "rb").read() == "тут был бы архив".encode("utf-8")
+    assert len(спросили) == 2 and "Authorization" not in спросили[1]

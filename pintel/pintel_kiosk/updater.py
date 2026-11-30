@@ -137,15 +137,30 @@ def проверить(репозиторий: str, токен: str, имя_ар
     заголовки = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
     if токен:
         заголовки["Authorization"] = f"Bearer {токен}"
+    без_токена = False
     try:
         r = httpx.get(f"{API}/repos/{репозиторий}/releases/latest", headers=заголовки,
                       timeout=таймаут)
+        if r.status_code == 401 and "Authorization" in заголовки:
+            # Токен просрочен или отозван. Релизы открытого репозитория видны и без ключа,
+            # поэтому спрашиваем заново без него. Иначе один мёртвый токен в настройках
+            # запирает ВСЕ точки на старой сборке, и вылечить это обновлением нельзя:
+            # обновление и есть то, что он не даёт забрать. 27–30.11.2026 так и вышло —
+            # четырнадцать касс четыре дня отвечали «GitHub ответил 401» и сидели на
+            # прошлой сборке, пока токен не убрали из настроек руками.
+            заголовки.pop("Authorization")
+            без_токена = True
+            r = httpx.get(f"{API}/repos/{репозиторий}/releases/latest", headers=заголовки,
+                          timeout=таймаут)
         if r.status_code >= 400:
             return {"есть": False, "почему": f"GitHub ответил {r.status_code}"}
         релиз = r.json()
     except Exception as exc:                                     # noqa: BLE001
         return {"есть": False, "почему": f"нет связи: {type(exc).__name__}"}
-    return разобрать_релиз(релиз, имя_архива, свой or свой_тег())
+    итог = разобрать_релиз(релиз, имя_архива, свой or свой_тег())
+    if без_токена:
+        итог["токен_не_принят"] = True        # касса скажет это в журнал один раз за запуск
+    return итог
 
 
 def скачать(url: str, токен: str, куда: str, таймаут: float = 600.0) -> str:
@@ -156,12 +171,24 @@ def скачать(url: str, токен: str, куда: str, таймаут: flo
     заголовки = {"Accept": "application/octet-stream"}
     if токен:
         заголовки["Authorization"] = f"Bearer {токен}"
-    with httpx.stream("GET", url, headers=заголовки, timeout=таймаут,
-                      follow_redirects=True) as r:
-        r.raise_for_status()
-        with open(временный, "wb") as f:
-            for кусок in r.iter_bytes(1 << 20):
-                f.write(кусок)
+
+    def загрузить(заг) -> bool:
+        """→ взяли ли архив. False — токен не принят, стоит попробовать без него."""
+        with httpx.stream("GET", url, headers=заг, timeout=таймаут,
+                          follow_redirects=True) as r:
+            if r.status_code == 401 and "Authorization" in заг:
+                return False
+            r.raise_for_status()
+            with open(временный, "wb") as f:
+                for кусок in r.iter_bytes(1 << 20):
+                    f.write(кусок)
+        return True
+
+    # Та же причина, что в `проверить`: мёртвый токен не должен запирать точку на старой
+    # сборке. Проверка уже прошла без него — значит и архив отдадут без него.
+    if not загрузить(заголовки):
+        заголовки.pop("Authorization")
+        загрузить(заголовки)
     os.replace(временный, куда)
     return куда
 

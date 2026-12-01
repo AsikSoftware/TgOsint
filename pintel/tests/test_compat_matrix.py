@@ -162,16 +162,68 @@ def test_every_real_snapshot_builds_full_report(fixture):
     assert rep["apple_история_статус"] in ("получена", "не открыт", "формат не распознан", "не поддерживается")
 
 
-@pytest.mark.parametrize("pt,back", [("iPhone15,2", False),    # 14 Pro — заднее стекло Apple не ведёт
-                                     ("iPhone15,3", False),    # 14 Pro Max
-                                     ("iPhone15,4", True),     # iPhone 15
-                                     ("iPhone16,1", True),     # 15 Pro — на эталоне BackGlass = 1
-                                     ("iPhone17,1", True),     # 16 Pro
-                                     ("iPhone12,1", False)])   # iPhone 11 — только батарея и экран
-def test_back_glass_tracked_only_since_iphone_15(pt, back):
-    """Заднее стекло Apple ведёт с 15-й серии. Нумерация моделей это не разделяет:
-    iPhone 14 Pro — это iPhone15,2, а iPhone 15 — iPhone15,4."""
+@pytest.mark.parametrize("pt,back", [("iPhone14,5", False),    # iPhone 13 — ноль записей из 219
+                                     ("iPhone14,7", True),     # iPhone 14 — 52 записи из 103
+                                     ("iPhone14,8", True),     # iPhone 14 Plus
+                                     ("iPhone15,2", False),    # 14 Pro — ноль из 96, другая конструкция
+                                     ("iPhone15,3", False),    # 14 Pro Max — ноль из 67
+                                     ("iPhone15,4", True),     # iPhone 15 — 25 из 33
+                                     ("iPhone16,1", True),     # 15 Pro — 98 из 141
+                                     ("iPhone17,1", True),     # 16 Pro — 63 из 96
+                                     ("iPhone12,1", False)])   # iPhone 11 — ноль из 71
+def test_back_glass_tracked_since_the_plain_iphone_14(pt, back):
+    """Заднее стекло Apple ведёт с ОБЫЧНОГО iPhone 14, а не с 15-й серии, как считалось.
+
+    Сверено с 1500 боевыми оценками (01.12.2026): у iPhone14,7 заднее стекло в журнале у 52
+    аппаратов из 103, а у 14 Pro и Pro Max — ни у одного из 96 и 67. Нумерация моделей это
+    не разделяет: 14 Pro — это iPhone15,2, а iPhone 14 — iPhone14,7, поэтому у 14 Pro и
+    Pro Max список исключений. Ошибка была в одну сторону: кассе было нечего спросить о
+    заднем стекле там, где Apple про него пишет."""
     assert ("BackGlass" in capabilities.apple_tracked_parts(pt)) is back
+
+
+@pytest.mark.parametrize("pt", ["iPhone12,1", "iPhone13,2", "iPhone14,5", "iPhone14,7",
+                                "iPhone15,2", "iPhone16,1", "iPhone17,2", "iPhone18,1"])
+def test_apple_never_tracks_the_front_camera_on_any_model(pt):
+    """Фронтальную камеру Apple не ведёт нигде: ноль упоминаний в журнале на всех 18 моделях
+    из 1500 боевых оценок (01.12.2026), а в словаре состояния ключ FrontCamera встречается
+    только со значением 0 — «не отслеживается».
+
+    Пока она стояла в таблице, касса спрашивала о ней сотрудника на КАЖДОМ телефоне, а
+    ответить можно было только «в списке нет»: строки на экране нет вовсе."""
+    assert "FrontCamera" not in capabilities.apple_tracked_parts(pt)
+
+
+@pytest.mark.parametrize("pt", ["iPhone12,1", "iPhone13,2", "iPhone14,7", "iPhone16,1"])
+def test_apple_tracks_the_rear_cameras_and_face_id_from_the_iphone_11_on(pt):
+    """Задние камеры и Face ID Apple ведёт у всех моделей начиная с iPhone 11: на iPhone12,1
+    и то и другое есть в журнале у 63 аппаратов из 71. В таблице их не было, из-за чего
+    доктор и веб-админка не спрашивали о них вовсе — ошибка в обратную сторону."""
+    ведёт = capabilities.apple_tracked_parts(pt)
+    assert "Camera" in ведёт and "FaceID" in ведёт
+
+
+def test_the_kiosk_asks_only_about_parts_apple_keeps_for_this_model():
+    """Владелец, 01.12.2026: «не стоит спрашивать, если не даёт».
+
+    Вопрос, у которого один возможный ответ, — не проверка. Доктор и веб-админка брали
+    детали по модели с самого начала, а касса спрашивала все семь на любом аппарате."""
+    from pintel_core.analysis import сверка_деталей as сверка
+
+    одиннадцатый = {"паспорт": {"код_модели": "iPhone12,1"}, "apple_история": {}}
+    спросят = [к for к, _и in сверка.детали(одиннадцатый)]
+    assert спросят == ["Battery", "Display", "Camera", "FaceID"], спросят
+
+    pro14 = {"паспорт": {"код_модели": "iPhone15,2"}, "apple_история": {}}
+    спросят = [к for к, _и in сверка.детали(pro14)]
+    assert "LogicBoard" in спросят                     # плату Apple на этой модели ведёт
+    assert "FrontCamera" not in спросят and "BackGlass" not in спросят, спросят
+
+    # модель неизвестна — спрашиваем всё, кроме того, о чём Apple уже сказала: пустая
+    # таблица не повод молчать, иначе непрочитанное тихо исчезнет из отчёта
+    без_модели = {"паспорт": {}, "apple_история": {"Battery": {}}}
+    спросят = [к for к, _и in сверка.детали(без_модели)]
+    assert "LogicBoard" in спросят and "Battery" not in спросят, спросят
 
 
 @pytest.mark.parametrize("ios,можно", [("15.2.1", False), ("15.5", False), ("15.6.1", True),

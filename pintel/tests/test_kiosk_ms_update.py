@@ -25,6 +25,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ССЫЛКА = "https://kiosk.pintelkz.com/check/AbC_123-xyz_0987"
 
 
+# Эталон для шагов, где нужна сверка деталей: iPhone 15 Pro Max на iOS 18.6. Аппарат чистый,
+# но словаря состояния на этой прошивке нет, а в журнале Apple промолчала о материнской плате
+# и заднем стекле — такой телефон сверку и требует. На iOS 26 словарь есть, Apple в нём
+# высказывается обо всём, что ведёт, и спрашивать сотрудника там больше не о чем
+# (владелец, 01.12.2026: «не стоит спрашивать, если не даёт»).
+СВЕРКА_НУЖНА = "эталон_iPhone-15-Pro-Max_iOS18.6.zip"
+
+
 def _отчёт(имя="эталон_iPhone-14-Pro_iOS26.5.zip"):
     snap, _ = reference.load_bundle(os.path.join(HERE, "fixtures_real", "эталоны", имя), loads=snapshot.loads)
     return report_mod.build(snap)
@@ -485,7 +493,7 @@ def test_the_three_steps_open_one_after_another(окно):
     assert окно.s_ms.пров_заглушка.text(), "закрытый блок обязан сказать, чего он ждёт"
     assert not окно.код_теста, "кьюар теста до диагностики не заводится"
 
-    окно._мс_прочитано({"report": _отчёт(), "server": {"отложено": True}, "client_id": "x", "out": ""})
+    окно._мс_прочитано({"report": _отчёт(СВЕРКА_НУЖНА), "server": {"отложено": True}, "client_id": "x", "out": ""})
     assert окно.s_ms.этап_сейчас == ui_update.ЭТАП_ПРОВЕРКИ
     assert not окно.s_ms.пров_тело.isHidden(), "после диагностики проверки открыты"
     assert окно.s_ms.товар_тело.isHidden(), "товар ждёт проверок"

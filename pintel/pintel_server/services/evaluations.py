@@ -196,6 +196,14 @@ def update_from_kiosk(db, kiosk, ev: Evaluation, report: dict, snapshot_patch: d
     ev.apple_summary = apple_summary(rep)[:120]
     ev.locks_summary = locks_summary(rep)[:120]
     ev.verdict = _строка(Evaluation, "verdict", _словарь(rep.get("итог")).get("вердикт")) or ev.verdict
+    # Цвет приходит позже самого чтения: кабелем он не читается (MobileGestalt закрыта), база
+    # IMEI отвечает не всегда, и тогда его называет сотрудник кнопкой на кассе — он приезжает
+    # отдельным полем `цвет_сотрудником`, чтобы в паспорте осталось слово базы. Пустую колонку
+    # заполняем, заполненную не трогаем: слово базы старше слова кнопки.
+    if not ev.colour:
+        ev.colour = _строка(Evaluation, "colour",
+                            colours.цвет(rep.get("цвет_сотрудником")
+                                         or _словарь(rep.get("паспорт")).get("цвет")))
     price = _словарь(rep.get("цена"))
     if _целое(price.get("цена")) and ev.status not in (ST_BOUGHT, ST_DECLINED):
         ev.price_offer = _целое(price.get("цена"))

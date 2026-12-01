@@ -1497,3 +1497,31 @@ def test_a_forgotten_password_can_be_changed_without_a_second_admin(monkeypatch,
     monkeypatch.setattr(cli.getpass, "getpass", lambda _п="": next(ответы))
     assert cli.main(["set-password", "--login", логин]) == 2
     assert cli.main(["set-password", "--login", "нет-такого"]) == 2
+
+
+def test_the_colour_the_employee_picked_fills_the_empty_column(app):
+    """Цвет, выбранный сотрудником на кассе, доезжает до колонки оценки.
+
+    01.12.2026: за месяц база IMEI не дала цвета по 161 проверке из 1299, и во всех 161
+    колонка `colour` осталась пустой — досылка отчёта её не трогала вовсе. По такой записи
+    нельзя отличить «цвет не спросили» от «сотрудник ответил, а мы не записали».
+
+    Слово базы при этом старше слова кнопки: заполненную колонку досылка не перебивает —
+    иначе случайное нажатие стёрло бы то, что знает база."""
+    H = точка("Цвет-1", "pk_cvet_1")
+    k = TestClient(app, follow_redirects=False, raise_server_exceptions=False)
+    rep, snap = real_report()
+    rep["паспорт"] = {**rep["паспорт"], "цвет": None}          # база IMEI цвета не дала
+    r1 = k.post("/api/kiosk/evaluations", json={"client_id": "c-цвет", "report": rep, "snapshot": snap},
+                headers=H).json()
+    db = SessionLocal(); assert db.get(Evaluation, r1["id"]).colour is None; db.close()
+
+    # сотрудник нажал кнопку — касса дослала отчёт со своим полем, паспорт не подменяя
+    rep2 = {**rep, "цвет_сотрудником": "BLACK"}
+    assert k.patch(f"/api/kiosk/evaluations/{r1['id']}", json={"report": rep2}, headers=H).status_code == 200
+    db = SessionLocal(); assert db.get(Evaluation, r1["id"]).colour == "BLACK"; db.close()
+
+    # а то, что уже стоит в колонке, досылка не перебивает
+    rep3 = {**rep, "цвет_сотрудником": "WHITE"}
+    assert k.patch(f"/api/kiosk/evaluations/{r1['id']}", json={"report": rep3}, headers=H).status_code == 200
+    db = SessionLocal(); assert db.get(Evaluation, r1["id"]).colour == "BLACK"; db.close()

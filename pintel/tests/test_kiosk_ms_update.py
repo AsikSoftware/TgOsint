@@ -43,8 +43,10 @@ def окно(monkeypatch):
     QApplication.instance() or QApplication([])
     monkeypatch.setattr(kapp.Poller, "run", lambda self: None)
     monkeypatch.setattr(kapp.NetThread, "run", lambda self: None)
+    # update_repo пустой: проверка GitHub на старте тут не нужна, а её поток роняет прогон
     w = kapp.KioskWindow({**kconfig.УМОЛЧАНИЯ, "server": kconfig.СЕРВЕР, "token": "pk_тест",
-                          "point": "16/38 Pintel", "ocenka_bot": "PintelOlxBot"})
+                          "point": "16/38 Pintel", "ocenka_bot": "PintelOlxBot",
+                          "update_repo": ""})
     w.client.enabled = True
     запросы = []
 

@@ -26,8 +26,9 @@ def окно(monkeypatch):
     QApplication.instance() or QApplication([])
     monkeypatch.setattr(kapp.Poller, "run", lambda self: None)
     monkeypatch.setattr(kapp.NetThread, "run", lambda self: None)
+    # update_repo пустой: сам опрос GitHub здесь не проверяется, а его поток роняет прогон
     w = kapp.KioskWindow({**kconfig.УМОЛЧАНИЯ, "server": kconfig.СЕРВЕР, "token": "pk_тест",
-                          "point": "16/38"})
+                          "point": "16/38", "update_repo": ""})
     yield w
     for поток in (w.poller, w.net):
         поток.stop()

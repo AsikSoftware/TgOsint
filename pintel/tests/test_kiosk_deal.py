@@ -36,8 +36,11 @@ def окно(monkeypatch):
     QApplication.instance() or QApplication([])
     monkeypatch.setattr(kapp.Poller, "run", lambda self: None)
     monkeypatch.setattr(kapp.NetThread, "run", lambda self: None)
+    # update_repo пустой: иначе касса на старте КАЖДОГО теста уходит в GitHub по-настоящему
+    # (это ~130 запросов за прогон). Поток запроса переживает окно, когда GitHub отвечает
+    # дольше трёх секунд, и Qt роняет весь прогон на удалении живого потока — 01.12.2026.
     w = kapp.KioskWindow({**kconfig.УМОЛЧАНИЯ, "server": kconfig.СЕРВЕР, "token": "pk_тест",
-                          "point": "16/38", "staff_name": "Асылбек"})
+                          "point": "16/38", "staff_name": "Асылбек", "update_repo": ""})
     yield w
     # потоки гасим ДО закрытия окна: QThread, разрушенный на ходу, роняет весь прогон
     for поток in (w.poller, w.net):

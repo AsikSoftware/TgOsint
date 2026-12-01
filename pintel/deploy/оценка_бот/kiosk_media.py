@@ -1204,10 +1204,23 @@ async def _вставить(посылка: dict, медиа, нажал=None) -
     цена = await _автоцена(device_id) if можно else None
     статус = kiosk_core.статус_id({"phone_status": поля.get("phone_status"),
                                    "price_grade_auto": цена}, отметки, посылка)
+    # Почему автоцены нет — в карточку, рядом с ценой, которую оценщик сейчас назначит
+    # руками. Без этой строки сделка молча уходила на ручную оценку, и причину нельзя было
+    # узнать потом ни по базе, ни по журналу: за месяц так ушли 473 сделки.
+    причина = kiosk_core.причина_без_автоцены(
+        {"phone_status": поля.get("phone_status"), "model": поля.get("model"),
+         "akb": поля.get("akb")}, отметки, посылка, цена)
+    комментарий = kiosk_core.с_причиной(поля.get("comment_ocenka"), причина)
     async with async_session_factory() as session:
-        await session.execute(text(
-            "UPDATE devices SET price_grade_auto = :p, status_id = :s WHERE id = :i"),
-            {"p": цена, "s": статус, "i": device_id})
+        if комментарий != str(поля.get("comment_ocenka") or "").strip():
+            await session.execute(text(
+                "UPDATE devices SET price_grade_auto = :p, status_id = :s, comment_ocenka = :k "
+                "WHERE id = :i"),
+                {"p": цена, "s": статус, "k": комментарий, "i": device_id})
+        else:
+            await session.execute(text(
+                "UPDATE devices SET price_grade_auto = :p, status_id = :s WHERE id = :i"),
+                {"p": цена, "s": статус, "i": device_id})
         await session.commit()
 
     оценщик = None

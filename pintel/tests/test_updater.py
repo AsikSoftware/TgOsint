@@ -5,6 +5,7 @@
 Поэтому проверяем всё, что можно проверить до неё: решение «обновляться или нет», защиту
 распаковки и текст сценария, который и делает подмену.
 """
+import glob
 import os
 import sys
 import zipfile
@@ -279,3 +280,54 @@ def test_the_archive_is_downloaded_without_the_dead_token_too(tmp_path, monkeypa
     assert updater.скачать("https://api.github.com/a/1", "ghp_просрочен", куда) == куда
     assert open(куда, "rb").read() == "тут был бы архив".encode("utf-8")
     assert len(спросили) == 2 and "Authorization" not in спросили[1]
+
+
+def test_two_programs_on_one_machine_do_not_fight_over_the_download(monkeypatch, tmp_path):
+    """Черновик скачивания — со своим номером процесса, и после срыва он не остаётся.
+
+    02.12.2026 по журналам точек: обновление падало «WinError 32: файл занят другим
+    процессом» на `update\\doctor-N.zip.part`, и так каждые 15 минут. Сценарий подмены
+    запускает новую программу, пока старая ещё жива, — и обе писали в один и тот же
+    черновик. Точка оставалась на прошлой сборке навсегда: вылечить это обновлением
+    нельзя, обновление и есть то, что ломалось."""
+    import httpx
+    from pintel_kiosk import updater
+
+    class Поток:
+        def __init__(self, код, тело=b""):
+            self.status_code, self._тело = код, тело
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise httpx.HTTPStatusError("отказ", request=None, response=None)
+
+        def iter_bytes(self, _=None):
+            yield self._тело
+
+    куда = str(tmp_path / "update" / "doctor-77.zip")
+
+    # имя черновика принадлежит этому процессу, а не всем сразу
+    черновики = []
+
+    def поток(метод, url, headers=None, **k):
+        черновики.append(sorted(os.path.basename(f) for f in glob.glob(куда + ".part*")))
+        return Поток(200, b"archive")
+
+    monkeypatch.setattr(httpx, "stream", поток)
+    assert updater.скачать("https://api.github.com/a/1", "", куда) == куда
+    assert glob.glob(куда + ".part*") == [], "черновик после удачи не остаётся"
+
+    # сорвалось — черновик убран, в папке не копится
+    def упасть(метод, url, headers=None, **k):
+        return Поток(500)
+
+    monkeypatch.setattr(httpx, "stream", упасть)
+    with pytest.raises(Exception):
+        updater.скачать("https://api.github.com/a/1", "", куда)
+    assert glob.glob(куда + ".part*") == [], "после срыва черновик обязан исчезнуть"

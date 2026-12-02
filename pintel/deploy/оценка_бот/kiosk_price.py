@@ -151,6 +151,10 @@ async def по_точке(device):
     цена = цена_в_таблице(значения, device.akb, device.producer, device.model, device.ddr,
                           getattr(device, "akb_exact", None))
     if цена is None:
-        log.info("прайс точки %s: нет строки %s %s %s ГБ (%s) — автоцены не будет",
-                 device.shop_id_grade, device.producer, device.model, device.ddr, device.akb)
+        # WARNING, а не INFO: боевой бот пишет журнал от WARNING и выше, и этой строки в
+        # нём не было видно вовсе. Из-за того 02.12.2026 нельзя было ответить, почему
+        # iPhone 18 Pro Max не получает цену ни на одной точке: в прайсах нет его строк, а
+        # журнал об этом молчал.
+        log.warning("прайс точки %s: нет строки %s %s %s ГБ (%s) — автоцены не будет",
+                    device.shop_id_grade, device.producer, device.model, device.ddr, device.akb)
     return True, цена

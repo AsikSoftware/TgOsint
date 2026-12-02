@@ -65,12 +65,15 @@ class Телефон:
     """Подставные lockdown и диагностика поверх настоящего слепка. `оборвать_после` — на каком
     по счёту чтении связь рвётся насовсем; `моргнуть_на` — одно чтение срывается, дальше всё идёт."""
 
-    def __init__(self, оборвать_после=None, моргнуть_на=None, молчит_о=()):
+    def __init__(self, оборвать_после=None, моргнуть_на=None, молчит_о=(), рвёт_планы=()):
         self.snap = _слепок()
         self.чтений, self.домены = 0, []
         self.оборвать_после, self.моргнуть_на = оборвать_после, моргнуть_на
         # о чём телефон не отвечает вовсе: имя домена, имя узла, «root» или план IOService
         self.молчит_о = set(молчит_о)
+        # планы, на которых телефон обрывает соединение насовсем (так ведут себя
+        # iPhone 15 Pro и 15 Pro Max: паспорт и домены отдают, а на плане рвут связь)
+        self.рвёт_планы, self.диагностика_мертва = set(рвёт_планы), False
 
     def _шаг(self):
         self.чтений += 1
@@ -96,6 +99,13 @@ class Телефон:
         self._шаг()
         if (plane or name or ioclass) in self.молчит_о:
             await asyncio.Event().wait()                   # ответа не будет никогда
+        if plane and plane in self.рвёт_планы:
+            # Оборванное соединение мертво насовсем: по нему больше не прочитать ничего.
+            # Lockdown при этом жив — он отдельный, домены по нему и пришли.
+            self.диагностика_мертва = True
+        if self.диагностика_мертва:
+            raise ConnectionAbortedError(
+                "ConnectionTerminatedError: Connection was terminated abruptly.")
         if plane:
             return (self.snap.get("ioreg_planes") or {}).get(plane)
         if name:
@@ -162,6 +172,63 @@ def test_a_single_blink_is_reread_and_the_snapshot_goes_on(тихо):
     snap = прогнать(snapshot.collect(т, т, память=False))
     assert snap["root"]["ProductType"] and snap["quality"]["повторы"].get("root") == 2
     assert report_mod.build(snap)["паспорт"]["модель"] == "iPhone 12"
+
+
+def test_the_phone_that_breaks_the_link_on_the_node_map_still_gives_its_battery(тихо):
+    """Телефон рвёт связь на плане IORegistry — слепок всё равно собирается полностью.
+
+    По 1461 эталону таких аппаратов 55 (iPhone 15 Pro и 15 Pro Max — 36 из них): паспорт и
+    все домены телефон отдал, а потом оборвал соединение на запросе плана. Чтение
+    начиналось заново три раза, каждый раз умирало там же, и в слепок не попадало ни
+    батареи, ни одного узла — «батарея не прочиталась» и ручная оценка на исправном
+    аппарате. Плана просят только ради имён узлов, а они есть в запасных списках."""
+    т = Телефон(рвёт_планы={"IOService", "IODeviceTree"})
+    открыты = []
+
+    async def переоткрыть():
+        открыты.append(Телефон(рвёт_планы={"IOService", "IODeviceTree"}))
+        return открыты[-1], 1                              # как `connect.open_diagnostics`
+
+    snap = прогнать(snapshot.collect(т, т, память=False, переоткрыть=переоткрыть))
+    assert snap["nodes"]["AppleSmartBattery"], "узел батареи обязан прочитаться"
+    rep = report_mod.build(snap)
+    assert rep["батарея"]["есть_данные"] and rep["батарея"]["здоровье_%"]
+    assert rep["паспорт"]["модель"] == "iPhone 12"
+    # Главное: итог тот же, что у аппарата с целым планом. Не «почти столько же данных», а
+    # то же самое — иначе автоцена снялась бы и здесь, а ради неё всё и делалось.
+    ц = Телефон()
+    целый = прогнать(snapshot.collect(ц, ц, память=False))
+    целый_отчёт = report_mod.build(целый)
+    assert rep["не_прочиталось"] == целый_отчёт["не_прочиталось"]
+    assert rep["батарея"] == целый_отчёт["батарея"]
+    assert rep["детали_вердикт"] == целый_отчёт["детали_вердикт"]
+    assert (sum(1 for v in snap["nodes"].values() if v)
+            == sum(1 for v in целый["nodes"].values() if v))
+    # Сорвавшийся план — не «не прочиталось»: данные пришли другим путём, держать сделку
+    # не за что. Но и молчать нельзя: это наш канал, и он рвётся предсказуемо.
+    assert "ioreg:IOService" not in snap["quality"]["не_прочиталось"]
+    assert "ConnectionTerminated" in snap["quality"]["план_сорвался"]["ioreg:IOService"]
+    assert any("карта узлов не далась" in с for с in rep["служебное"])
+    assert not any("по кабелю не прочиталась" in с for с in rep["не_прочиталось"])
+    assert открыты, "службу диагностики обязаны были открыть заново"
+
+
+def test_a_map_that_breaks_the_link_with_nothing_to_reopen_is_still_a_lost_link(тихо):
+    """Переоткрыть службу нечем — значит связи правда нет, и это обрыв, как прежде."""
+    т = Телефон(рвёт_планы={"IOService", "IODeviceTree"})
+    with pytest.raises(snapshot.СвязьПропала):
+        прогнать(snapshot.collect(т, т, память=False))
+
+
+def test_a_diagnostics_service_that_will_not_reopen_is_a_lost_link(тихо):
+    """Служба заново не открылась — кабеля нет. Выдумывать слепок не из чего."""
+    т = Телефон(рвёт_планы={"IOService", "IODeviceTree"})
+
+    async def не_открылась():
+        raise ConnectionRefusedError("usbmuxd rejected the Connect request")
+
+    with pytest.raises(snapshot.СвязьПропала):
+        прогнать(snapshot.collect(т, т, память=False, переоткрыть=не_открылась))
 
 
 def test_a_cancelled_reading_stops_between_reads(тихо):

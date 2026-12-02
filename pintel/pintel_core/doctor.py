@@ -245,7 +245,8 @@ async def _snapshot(args, cfg):
     diag, tries = await connect.open_diagnostics(ld)
     say(f"  диагностика готова с {tries}-й попытки, {time.monotonic() - t0:.1f} с")
     snap = await snapshot.collect(ld, diag, log=lambda m: say("  " + m),
-                                  соединить=lambda: connect.второе_соединение(ld))
+                                  соединить=lambda: connect.второе_соединение(ld),
+                                  переоткрыть=lambda: connect.open_diagnostics(ld, attempts=3))
     snap["quality"]["диагностика_попыток"] = tries
     snap["quality"]["подключение"] = st.timings
     try:
@@ -383,7 +384,8 @@ async def _reference(args, cfg):
     await lst.start()                                   # слушаем с первой секунды — записи не пропадут
     try:
         snap = await snapshot.collect(ld, diag, log=lambda m: say("  " + m),
-                                      соединить=lambda: connect.второе_соединение(ld))
+                                      соединить=lambda: connect.второе_соединение(ld),
+                                      переоткрыть=lambda: connect.open_diagnostics(ld, attempts=3))
         snap["quality"]["диагностика_попыток"] = tries
         snap["quality"]["подключение"] = st.timings
         try:

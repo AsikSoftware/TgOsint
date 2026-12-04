@@ -28,6 +28,7 @@ import html as _html
 import json
 import os
 import re
+import ssl
 import time
 import urllib.error
 import urllib.parse
@@ -150,12 +151,45 @@ def analyze(data):
 
 # ─── HTTP ───────────────────────────────────────────────────────────────────
 
+_КОНТЕКСТ = None
+
+
+def _ssl_context():
+    """Корни для TLS берём из своего набора, а не из хранилища машины.
+
+    Реестр присылает цепочку из трёх сертификатов: `imei.rfs.gov.kz` → `Let's Encrypt
+    YR2` → `ISRG Root YR`, и последний подписан старым `ISRG Root X1` (перекрёстная
+    подпись, проверено 04.12.2026). Значит для проверки машине нужен X1 — он есть и в
+    наборе certifi, и в любом живом хранилище.
+
+    Беда в том, что `urllib` берёт корни из хранилища машины, а всё остальное на точке —
+    сервер, GitHub, Telegram — ходит через httpx со своим набором certifi. Поэтому машина
+    с пустым или нечитаемым хранилищем валит ровно одну проверку, реестр, а остальное
+    работает: выглядит это как «РФС не работает на точке». Так встала новая точка Атырау
+    04.12.2026 — 5 проверок из 5 с «unable to get local issuer certificate», при нуле
+    отказов на остальных точках в тот же день.
+
+    Не удалось взять certifi — остаётся хранилище машины, как было раньше. Проверку
+    сертификата не отключаем ни при каких условиях: подменённый ответ реестра хуже
+    молчания.
+    """
+    global _КОНТЕКСТ
+    if _КОНТЕКСТ is None:
+        try:
+            import certifi
+            _КОНТЕКСТ = ssl.create_default_context(cafile=certifi.where())
+        except Exception:                                             # noqa: BLE001
+            _КОНТЕКСТ = ssl.create_default_context()
+    return _КОНТЕКСТ
+
+
 def _opener(proxy: str | None = None):
     proxy = (proxy or os.getenv("RFS_PROXY", "") or "").strip()
+    https = urllib.request.HTTPSHandler(context=_ssl_context())
     if proxy:
         return urllib.request.build_opener(
-            urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
-    return urllib.request.build_opener()
+            urllib.request.ProxyHandler({"http": proxy, "https": proxy}), https)
+    return urllib.request.build_opener(https)
 
 
 def _fail(imei, reason):

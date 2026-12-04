@@ -115,3 +115,33 @@ def test_report_lines_blocked_is_stop_unverified_is_warning_silence_is_unknown()
     assert внимание == ["IMEI 350585881725184 не верифицирован в реестре РФС РК — временный доступ до 31.12.2026"]
     assert нет and "350585881725185" in нет[0]
     assert rfs.в_отчёт([_ок("a", rfs.VERIFIED)]) == ([], [], [])
+
+
+def test_tls_roots_come_from_our_own_bundle_not_the_machine_store():
+    """Корни для реестра берём из своего набора, а не из хранилища машины.
+
+    `urllib` — единственное место на точке, которое брало корни из хранилища машины: всё
+    остальное ходит через httpx с набором certifi. Поэтому машина с пустым хранилищем
+    валила ровно одну проверку, реестр, и выглядело это как «РФС не работает на точке» —
+    так встала новая точка Атырау 04.12.2026, 5 проверок из 5 с «unable to get local
+    issuer certificate», при нуле отказов на остальных точках. Проверку сертификата при
+    этом не отключаем: подменённый ответ реестра хуже молчания.
+    """
+    import ssl
+    import urllib.request
+
+    import certifi
+
+    ctx = rfs._ssl_context()
+    assert ctx is rfs._ssl_context(), "контекст один на процесс, а не новый на каждый запрос"
+    assert ctx.verify_mode == ssl.CERT_REQUIRED and ctx.check_hostname, \
+        "проверку сертификата не отключаем никогда"
+    свой = ssl.create_default_context(cafile=certifi.where())
+    assert ctx.cert_store_stats()["x509_ca"] == свой.cert_store_stats()["x509_ca"], \
+        "корни взяты не из certifi"
+
+    for proxy in (None, "http://proxy.kz:3128"):
+        обработчики = rfs._opener(proxy).handlers
+        https = [h for h in обработчики if isinstance(h, urllib.request.HTTPSHandler)]
+        assert len(https) == 1, f"обработчиков https {len(https)}, ждали один (прокси={proxy})"
+        assert https[0]._context is ctx, f"запрос пошёл бы с корнями машины (прокси={proxy})"

@@ -299,6 +299,12 @@ async def привязать(message: Message, state: FSMContext):
 # (pintel_server/services/ocenka_media.py: НЕЗАКРЫТЫЕ) — решает он, а здесь они нужны
 # только чтобы прислать сотруднику карточку. Меняете список — меняйте в обоих местах.
 НЕЗАКРЫТЫЕ = (1, 2, 4)        # «Оценен», «Ожидает оценку», «Редактирование»
+# «Закрыт» без причины — тоже не исход: статус кнопка на кассе ставит сразу (иначе сделка
+# попала бы в очередь администратора), а бонус за оценку начисляет обработчик причины. Пока
+# сотрудник её не выбрал, бонуса нет и неизвестно, почему телефон не купили, — спрашиваем
+# снова, тем же списком. До 07.12.2026 статус 5 без причины не ставил никто.
+СПРОСИТЬ_ПРИЧИНУ = ("Сделка № {номер} закрыта на кассе, без выкупа.\n"
+                    "За что закрываем? Бонус за оценку начислю сразу, как выберете.")
 
 
 async def _незакрытая(user_id: int, кроме_кода: str):
@@ -309,12 +315,18 @@ async def _незакрытая(user_id: int, кроме_кода: str):
     """
     async with async_session_factory() as session:
         строка = (await session.execute(text(
-            "SELECT d.id, d.status_id FROM kiosk_media m JOIN devices d ON d.id = m.device_id "
+            "SELECT d.id, d.status_id, d.comment_close "
+            "FROM kiosk_media m JOIN devices d ON d.id = m.device_id "
             "WHERE m.user_id = :u AND m.code <> :c ORDER BY d.id DESC LIMIT 1"),
             {"u": int(user_id), "c": str(кроме_кода or "")})).mappings().first()
-    if not строка or строка["status_id"] not in НЕЗАКРЫТЫЕ:
+    if not строка:
         return None
-    return int(строка["id"]), int(строка["status_id"])
+    статус = строка["status_id"]
+    без_причины = (статус == kiosk_core.СТАТУС_ЗАКРЫТ
+                   and not str(строка["comment_close"] or "").strip())
+    if статус not in НЕЗАКРЫТЫЕ and not без_причины:
+        return None
+    return int(строка["id"]), (None if без_причины else int(статус))
 
 
 async def _напомнить_о_незакрытой(message: Message, сотрудник, код: str) -> None:
@@ -333,9 +345,16 @@ async def _напомнить_о_незакрытой(message: Message, сотр
         if not долг:
             return
         from keyboards import keyboards
-        from utils.utils import create_tex
         номер, статус = долг
         язык = getattr(сотрудник, "lang", None) or "ru"
+        if статус is None:
+            # Сделку закрыли кнопкой на кассе, а причину выбрать забыли: кнопки «Закрыть» в
+            # карточке у закрытой сделки нет, поэтому даём сразу список причин. Нажатие
+            # допишет причину и начислит бонус — тем же обработчиком бота, что и всегда.
+            await message.answer(СПРОСИТЬ_ПРИЧИНУ.format(номер=номер),
+                                 reply_markup=keyboards.cause(язык, номер))
+            return
+        from utils.utils import create_tex
         await message.answer(
             f"⚠️ Прошлая оценка не закрыта — сделка № {номер}.\n"
             "Касса не начнёт следующую, пока эта не закрыта: выкупите её или закройте с "
@@ -618,8 +637,7 @@ async def _спросить_причину(bot: Bot, медиа, сделка: d
     язык = getattr(пользователь, "lang", None) or сделка.get("lang") or "ru"
     await bot.send_message(
         chat_id=chat_id,
-        text=(f"Сделка № {сделка['id']} закрыта на кассе, без выкупа.\n"
-              "За что закрываем? Бонус за оценку начислю сразу, как выберете."),
+        text=СПРОСИТЬ_ПРИЧИНУ.format(номер=сделка["id"]),
         reply_markup=keyboards.cause(язык, сделка["id"]))
     return "спрашиваю причину у сотрудника"
 

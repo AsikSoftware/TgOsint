@@ -967,7 +967,8 @@ def test_the_next_evaluation_waits_until_the_last_one_is_closed(app, monkeypatch
     with движок.begin() as conn:
         conn.execute(sqltext("CREATE TABLE kiosk_media (code TEXT, user_id INTEGER, "
                              "chat_id INTEGER, photos TEXT, video TEXT, device_id INTEGER)"))
-        conn.execute(sqltext("CREATE TABLE devices (id INTEGER PRIMARY KEY, status_id INTEGER)"))
+        conn.execute(sqltext("CREATE TABLE devices (id INTEGER PRIMARY KEY, status_id INTEGER, "
+                             "comment_close TEXT)"))
         conn.execute(sqltext("INSERT INTO kiosk_media (code, user_id, device_id) VALUES "
                              "('OLD001', 5, 7311), ('NEW001', 5, NULL), ('OTHER1', 9, NULL)"))
         conn.execute(sqltext("INSERT INTO devices (id, status_id) VALUES (7311, 1)"))
@@ -976,21 +977,32 @@ def test_the_next_evaluation_waits_until_the_last_one_is_closed(app, monkeypatch
     def спросить(код="NEW001"):
         return k.get(f"/api/kiosk/media/{код}", headers=H).json()["незакрытая"]
 
-    assert спросить() == {"id": 7311, "статус": "оценена, но не выкуплена и не закрыта"}
+    assert спросить() == {"id": 7311, "без_причины": False,
+                         "статус": "оценена, но не выкуплена и не закрыта"}
 
     def со_статусом(статус):
         with движок.begin() as conn:
             conn.execute(sqltext("UPDATE devices SET status_id = :s WHERE id = 7311"), {"s": статус})
         return спросить()
 
-    # исход есть — касса работает дальше: выкуплен, закрыт, ждёт приемку (его уже выкупили)
+    # «Закрыт» без причины — тоже не исход: причину выбирает сотрудник, и ею же бот
+    # начисляет бонус за оценку. Кнопка на кассе ставит статус сразу, не дожидаясь её, —
+    # значит держать надо и здесь, иначе сотрудник остался бы без своих 100 ₸, а мы без
+    # ответа, почему телефон не купили.
+    assert со_статусом(5) == {"id": 7311, "без_причины": True,
+                              "статус": "закрыта на кассе, но причина не выбрана"}
+    with движок.begin() as conn:
+        conn.execute(sqltext("UPDATE devices SET comment_close = 'Клиент думает' WHERE id = 7311"))
+    # исход есть — касса работает дальше: закрыт с причиной, выкуплен, ждёт приемку
     for закрытый in (5, 6, 3):
         assert со_статусом(закрытый) is None, закрытый
     # пустой статус — поломка данных, а не брошенная сделка: запирать точку из-за неё нельзя
     assert со_статусом(None) is None
     # исхода нет — держим, и говорим словами, чего именно сделке не хватает
-    assert со_статусом(2) == {"id": 7311, "статус": "ждёт оценку администратора"}
-    assert со_статусом(4) == {"id": 7311, "статус": "открыта на редактирование"}
+    assert со_статусом(2) == {"id": 7311, "без_причины": False,
+                              "статус": "ждёт оценку администратора"}
+    assert со_статусом(4) == {"id": 7311, "без_причины": False,
+                              "статус": "открыта на редактирование"}
 
     # чужая сделка чужого сотрудника не держит
     assert спросить("OTHER1") is None

@@ -52,6 +52,13 @@ log = logging.getLogger("pintel.ocenka")
 НЕЗАКРЫТЫЕ = {1: "оценена, но не выкуплена и не закрыта",
               2: "ждёт оценку администратора",
               4: "открыта на редактирование"}
+СТАТУС_ЗАКРЫТ = 5
+# «Закрыт» без причины — тоже не исход, и до 07.12.2026 такого не бывало вовсе: статус 5
+# ставил только обработчик причины, а он же начисляет сотруднику бонус за оценку (100 ₸).
+# Кнопка «Закрыть» на кассе ставит статус сразу, чтобы сделка не попала в очередь
+# администратора, — и причина остаётся за сотрудником. Пока он её не выбрал, бонуса нет и
+# неизвестно, почему телефон не купили: такую сделку держим наравне с незакрытой.
+БЕЗ_ПРИЧИНЫ = "закрыта на кассе, но причина не выбрана"
 
 
 def состояние(код: str) -> dict:
@@ -362,7 +369,7 @@ def _незакрытая(user_id, кроме_кода: str):
         from .ocenka_import import _ocenka_engine
         with _ocenka_engine().connect() as conn:
             сделка = conn.execute(text(
-                "SELECT d.id, d.status_id "
+                "SELECT d.id, d.status_id, d.comment_close "
                 "FROM kiosk_media m JOIN devices d ON d.id = m.device_id "
                 "WHERE m.user_id = :u AND m.code <> :c "
                 "ORDER BY d.id DESC LIMIT 1"),
@@ -370,9 +377,15 @@ def _незакрытая(user_id, кроме_кода: str):
     except Exception as exc:                                     # noqa: BLE001 — молчать нельзя
         log.warning("незакрытая сделка сотрудника %s: не спросить: %s", user_id, exc)
         return None
-    if not сделка or сделка["status_id"] not in НЕЗАКРЫТЫЕ:
+    if not сделка:
         return None
-    return {"id": int(сделка["id"]), "статус": НЕЗАКРЫТЫЕ[сделка["status_id"]]}
+    статус = сделка["status_id"]
+    без_причины = (статус == СТАТУС_ЗАКРЫТ
+                   and not str(сделка["comment_close"] or "").strip())
+    if статус not in НЕЗАКРЫТЫЕ and not без_причины:
+        return None
+    return {"id": int(сделка["id"]), "без_причины": без_причины,
+            "статус": БЕЗ_ПРИЧИНЫ if без_причины else НЕЗАКРЫТЫЕ[статус]}
 
 
 def _строка(код: str):

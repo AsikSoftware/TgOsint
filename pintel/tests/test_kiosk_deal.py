@@ -2808,3 +2808,29 @@ def test_the_next_evaluation_does_not_start_until_the_last_one_is_closed(окн�
     окно.s_link._уход.stop()
     окно.s_link.готово.emit(окно.s_link.имя)
     assert окно.state == "intake" and окно.привязан
+
+
+def test_svyaz_proveryaetsya_do_raboty_a_ne_posle_otkaza(окно, monkeypatch):
+    """Связь смотрим и чиним ДО работы: при запуске программы и перед каждой проверкой
+    телефона. Раньше это делалось только после отказа и только по кнопке — сотрудник
+    узнавал, что служба Apple молчит или драйвер iPhone снесён, когда клиент уже стоял у
+    кассы, а телефон уже не прочитался."""
+    monkeypatch.setattr(kapp.sys, "platform", "win32")
+    очередь = []
+    monkeypatch.setattr(окно, "_run", lambda fn, ok=None, err=None: очередь.append((fn, ok)) or object())
+
+    окно.начать_сделку()
+    assert окно.state == "link", "осмотр связи работу не останавливает"
+    осмотры = [(fn, ok) for fn, ok in очередь if fn is kapp.apple_service.осмотр]
+    assert len(осмотры) == 1, "перед проверкой телефона связь смотрим — и один раз"
+
+    # ...и то, что осмотр увидел, сотрудник получает кнопкой, а не отказом на чтении
+    fn, ok = осмотры[0]
+    ok((kapp.apple_service.НЕТ_ДРАЙВЕРА, "нет_драйвера: служба отвечает, драйвера iPhone нет"))
+    assert окно.s_work.b_связь.text(), "нет драйвера — нужна кнопка «Починить связь»"
+
+    # второй заход подряд осмотра не повторяет: не чаще раза в полминуты
+    очередь.clear()
+    окно.go_home()
+    окно.начать_сделку()
+    assert not [1 for fn, _ in очередь if fn is kapp.apple_service.осмотр]

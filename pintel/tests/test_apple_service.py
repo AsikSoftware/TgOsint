@@ -26,10 +26,14 @@ class Окружение:
 
     def __init__(self, порт=False, состояние=None, запуск="AUTO_START", права=False,
                  пакет_сумма=служба.ПАКЕТ["sha256"], код_msi=0, согласие=True,
-                 зависла=False, шаблон=ЗАПРОС_RU, модем=None):
+                 зависла=False, шаблон=ЗАПРОС_RU, модем=None, драйвер="1000.0.0.0",
+                 хранилище=True):
         # `модем` — драйвер режима модема iPhone (служба Netaapl): None — его нет вовсе,
         # иначе тип запуска («DEMAND_START» — включён, «DISABLED» — отключён)
         self.модем = модем
+        # `драйвер` — версия драйвера iPhone в хранилище драйверов Windows (None — драйвера
+        # там нет); `хранилище` — читается ли само хранилище
+        self.драйвер, self.хранилище = драйвер, хранилище
         self.порт, self.состояние, self.запуск, self.права = порт, состояние, запуск, права
         self.пакет_сумма, self.код_msi, self.согласие = пакет_сумма, код_msi, согласие
         self.зависла, self.шаблон = зависла, шаблон
@@ -43,6 +47,28 @@ class Окружение:
 
     def папка(self):
         return "C:/Users/точка/AppData/Local/Pintel/apple"
+
+    def хранилище_драйверов(self):
+        return "C:/Windows/System32/DriverStore/FileRepository"
+
+    def список(self, путь):
+        """Хранилище драйверов Windows: в нём всегда десятки папок, не только наши."""
+        if not self.хранилище:
+            return []                                   # нет доступа — пустой список
+        чужие = ["monitor.inf_amd64_1111", "netrtwlane.inf_amd64_2222"]
+        if self.драйвер is None:
+            return sorted(чужие)
+        return sorted(чужие + ["usbaapl64.inf_amd64_3333"])
+
+    def текст(self, путь, предел=1 << 16):
+        if "usbaapl64.inf_amd64_3333" in путь and путь.endswith("usbaapl64.inf"):
+            return ("[Version]\r\nSignature=\"$WINDOWS NT$\"\r\n"
+                    f"DriverVer = 05/28/2024,{self.драйвер}\r\n")
+        return ""
+
+    def ставит_пакет(self):
+        """Доходило ли дело до установки пакета Apple."""
+        return bool(self.скачано) and any("msiexec" in к for к in self.команды)
 
     def сумма(self, путь):
         return self.пакет_сумма
@@ -133,6 +159,56 @@ def test_the_service_state_is_read_in_any_windows_language(шаблон):
     assert служба.служба(Окружение(состояние="START_PENDING", шаблон=шаблон)) == служба.МЕНЯЕТСЯ
     assert служба.служба(Окружение(состояние="STOPPED", запуск="DISABLED", шаблон=шаблон)) == служба.ОТКЛЮЧЕНА
     assert служба.служба(Окружение(состояние=None, шаблон=шаблон)) == служба.НЕТ
+
+
+# ───────────── драйвер iPhone в хранилище драйверов Windows ─────────────
+
+def test_the_iphone_driver_is_read_from_the_windows_driver_store():
+    """Версию драйвера берём из самого INF в хранилище — не из порта и не из имени папки."""
+    д = служба.драйвер(Окружение(драйвер="1000.0.0.0"))
+    assert д.есть and д.версия == "1000.0.0.0" and д.копий == 1 and д.видно
+
+
+def test_a_live_service_with_no_driver_is_not_a_working_link():
+    """Служба отвечает, драйвера iPhone нет: Windows показывает телефон «фотоаппаратом»,
+    касса его не читает. Раньше проверка смотрела только на порт и отвечала «связь
+    работает» человеку, у которого телефон не читался."""
+    окр = Окружение(порт=True, состояние="RUNNING", драйвер=None)
+    assert чинить(окр) == служба.НЕТ_ДРАЙВЕРА
+    итог, текст, _ = обеспечить(окр)
+    assert итог == служба.ГОТОВО and окр.скачано, "нет драйвера — ставим пакет Apple"
+    assert "кабель" in текст, "драйвер привязывается при подключении, а не при установке"
+
+
+def test_an_unreadable_driver_store_is_not_a_missing_driver():
+    """Хранилище драйверов не прочиталось — это не «драйвера нет». Решать по этому нельзя:
+    иначе на исправной точке программа каждый раз просила бы права на установку."""
+    окр = Окружение(порт=True, состояние="RUNNING", хранилище=False)
+    assert служба.драйвер(окр).видно is False
+    assert чинить(окр) == служба.ГОТОВО and not окр.скачано
+
+
+def test_the_newest_driver_version_wins_when_several_lie_in_the_store():
+    class Много(Окружение):
+        def список(self, путь):
+            return ["usbaapl64.inf_amd64_a", "usbaapl64.inf_amd64_b", "monitor.inf_amd64_1"]
+
+        def текст(self, путь, предел=1 << 16):
+            версия = "999.0.0.0" if путь.endswith("_a/usbaapl64.inf") or "_a\\" in путь else "1000.0.0.0"
+            return f"DriverVer = 05/28/2024,{версия}\r\n"
+
+    д = служба.драйвер(Много())
+    assert д.копий == 2 and д.версия == "1000.0.0.0"
+
+
+def test_the_pre_work_inspection_names_the_service_and_the_driver():
+    """Осмотр до работы пишет в журнал факты, а не «ошибка связи»: по этой строке потом
+    видно, что на точке было — служба, драйвер и его версия."""
+    итог, строка = служба.осмотр(Окружение(порт=True, состояние="RUNNING"), пауза=lambda с: None)
+    assert итог == служба.ГОТОВО
+    assert "служба отвечает" in строка and "драйвер iPhone 1000.0.0.0" in строка
+    итог, строка = служба.осмотр(Окружение(драйвер=None), пауза=lambda с: None)
+    assert итог == служба.НЕТ_ДРАЙВЕРА and "драйвера iPhone нет" in строка
 
 
 def test_a_stopped_service_is_started_without_asking_anyone():

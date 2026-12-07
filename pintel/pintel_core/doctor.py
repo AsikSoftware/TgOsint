@@ -202,6 +202,11 @@ def cmd_selfcheck(args, cfg):
         окр = apple_service.Windows()
         say(f"служба Apple: {apple_service.служба(окр)}; порт {apple_service.ПОРТ[1]} "
             f"{'отвечает' if окр.порт_жив() else 'молчит'} (чинит: pintel-doctor link --install)")
+        д = apple_service.драйвер(окр)
+        say("драйвер iPhone в хранилище Windows: "
+            + ("хранилище не прочиталось" if not д.видно else
+               f"версия {д.версия or 'не прочиталась'}, копий {д.копий}" if д.есть else
+               "НЕТ — телефон Windows держит «фотоаппаратом» (ставит: pintel-doctor link --install)"))
         from .devicelink import tether
         сеть = tether.сеть_телефона(окр)
         say(f"режим модема iPhone по кабелю: драйвер {tether.драйвер(окр)}"
@@ -215,8 +220,9 @@ def cmd_selfcheck(args, cfg):
 def cmd_link(args, cfg):
     """Связь с iPhone на Windows: что со службой Apple; с --install — поставить и починить."""
     if not args.install:
-        итог = apple_service.починить()
-        say(f"служба Apple: {итог} — {apple_service.ЧЕЛОВЕКУ.get(итог, итог)}")
+        итог, строка = apple_service.осмотр()
+        say(f"связь с iPhone: {строка}")
+        say(apple_service.ЧЕЛОВЕКУ.get(итог, итог))
         return 0 if итог in (apple_service.ГОТОВО, apple_service.НЕ_WINDOWS) else 1
     итог, текст = apple_service.обеспечить(сказать=say)
     say(f"служба Apple: {итог} — {текст}")

@@ -6,7 +6,9 @@
                    (ставит и чинит её `apple_service`)
   NO_DEVICE      — на USB нет телефона
   LOCKED         — телефон заблокирован паролем, сопряжение невозможно
-  TRUST_PENDING  — ждём «Доверять» на экране телефона
+  TRUST_PENDING  — вопрос «Доверять» отправлен, ждём ответа на экране телефона
+  TRUST_STUCK    — отведённое время вышло, а ответа нет: вопрос не нажали или он не появился
+  TRUST_LOST     — телефон не принял сопряжение: он забыл этот компьютер
   TRUST_DENIED   — нажали «Не доверять»
   RESTORE_MODE   — телефон в режиме восстановления: по кабелю он не читается
   READY          — сопряжены, lockdown отвечает
@@ -16,6 +18,15 @@
 отказывает первому запросу. open_diagnostics() пробует до шести раз
 с паузами и считает ответ готовым только когда узел батареи реально
 прочитался.
+
+Вторая: запрос доверия — ОДИН на одно подключение кабеля. Пара ключей и вопрос на экране
+телефона создаются один раз, и дальше библиотека сама переспрашивает телефон по тому же
+соединению — это он переносит спокойно. Ломало его другое: цикл ожидания звал connect()
+примерно раз в секунду, а каждый такой вызов поднимал новое соединение с новым
+сертификатом. Телефон при этом не показывал вопрос «Доверять» вовсе — сотрудник смотрел
+на «ждём Доверять» и на телефон без плашки, и так уходило 15 аппаратов в неделю.
+Поэтому цикл ожидания, пока вопрос висит, к телефону не подключается вовсе: он смотрит
+только список USB.
 """
 import asyncio, os, time
 from dataclasses import dataclass, field
@@ -34,6 +45,7 @@ from pymobiledevice3.services.diagnostics import DiagnosticsService
 NO_DRIVER, NO_DEVICE, LOCKED, TRUST_PENDING, TRUST_DENIED, READY, ERROR = (
     "NO_DRIVER", "NO_DEVICE", "LOCKED", "TRUST_PENDING", "TRUST_DENIED", "READY", "ERROR")
 RESTORE_MODE = "RESTORE_MODE"
+TRUST_STUCK, TRUST_LOST = "TRUST_STUCK", "TRUST_LOST"
 
 HUMAN = {
     NO_DRIVER: ("Служба Apple не отвечает. Программа чинит её сама: на экране ожидания — "
@@ -42,6 +54,11 @@ HUMAN = {
     NO_DEVICE: "Телефон не подключён. Нужен кабель для передачи данных, не только зарядки.",
     LOCKED: "Телефон заблокирован — разблокируйте экран.",
     TRUST_PENDING: "На телефоне нажмите «Доверять» и введите код-пароль.",
+    TRUST_STUCK: ("Телефон не ответил на вопрос «Доверять». Разблокируйте его экран, отключите "
+                  "кабель и подключите снова — вопрос появится заново. Если плашки на телефоне "
+                  "нет и после этого — смените кабель или порт."),
+    TRUST_LOST: ("Телефон не принял этот компьютер — он забыл прошлое сопряжение. Отключите "
+                 "кабель и подключите снова, разблокировав экран: телефон спросит «Доверять»."),
     TRUST_DENIED: "На телефоне нажали «Не доверять». Переподключите кабель и нажмите «Доверять».",
     RESTORE_MODE: ("Телефон в режиме восстановления — в нём он по кабелю не читается. "
                    "Выведите его оттуда: нажмите и отпустите «громкость +», нажмите и "
@@ -110,6 +127,33 @@ class LinkStatus:
         return " · ".join(x for x in (модель, f"iOS {ios}" if ios else "") if x)
 
 
+async def _закрыть(ld):
+    """Закрыть соединение, чем бы оно ни кончилось."""
+    if ld is None:
+        return
+    try:
+        итог = ld.close()
+        if asyncio.iscoroutine(итог):
+            await asyncio.wait_for(итог, 3)
+    except Exception:                                            # noqa: BLE001
+        pass
+
+
+def разобрать_сведения(all_values) -> dict:
+    """Ответ lockdown на общие ключи → карточка аппарата словами."""
+    все = dict(all_values or {})
+    from ..analysis.passport import MODELS
+    pt = str(все.get("ProductType") or "")
+    return {k: v for k, v in {
+        "модель": MODELS.get(pt) or (pt or None),
+        "код_модели": pt or None,
+        "ios": все.get("ProductVersion") or None,
+        "сборка": все.get("BuildVersion") or None,
+        "серийник": все.get("SerialNumber") or None,
+        "класс": все.get("DeviceClass") or None,
+    }.items() if v}
+
+
 async def сведения_без_доверия(serial=None, ждать=8.0) -> dict:
     """Что телефон отдаёт БЕЗ сопряжения: модель, iOS, сборка, серийник.
 
@@ -122,27 +166,11 @@ async def сведения_без_доверия(serial=None, ждать=8.0) ->
         ld = await asyncio.wait_for(create_using_usbmux(
             serial=serial, autopair=False, label="PintelKiosk",
             pairing_records_cache_folder=pair_records_dir()), ждать)
-        все = dict(getattr(ld, "all_values", None) or {})
-        from ..analysis.passport import MODELS
-        pt = str(все.get("ProductType") or "")
-        return {k: v for k, v in {
-            "модель": MODELS.get(pt) or (pt or None),
-            "код_модели": pt or None,
-            "ios": все.get("ProductVersion") or None,
-            "сборка": все.get("BuildVersion") or None,
-            "серийник": все.get("SerialNumber") or None,
-            "класс": все.get("DeviceClass") or None,
-        }.items() if v}
+        return разобрать_сведения(getattr(ld, "all_values", None))
     except Exception:                                            # noqa: BLE001 — это подсказка, не чтение
         return {}
     finally:
-        if ld is not None:
-            try:
-                итог = ld.close()
-                if asyncio.iscoroutine(итог):
-                    await asyncio.wait_for(итог, 3)
-            except Exception:                                    # noqa: BLE001
-                pass
+        await _закрыть(ld)
 
 
 async def list_usb():
@@ -158,41 +186,74 @@ async def list_usb():
 
 
 async def connect(serial=None, trust_timeout=0.0):
-    """Одна попытка подключения. trust_timeout=0 — не ждать диалог,
-    вернуть TRUST_PENDING сразу (для опроса в цикле)."""
+    """Одна попытка подключения.
+
+    `trust_timeout=0` — вопрос «Доверять» на телефоне НЕ поднимаем вовсе: открываем
+    соединение без сопряжения и смотрим, сопряжены ли уже. Ни ключей, ни плашки на экране —
+    так и опрашивает цикл ожидания.
+
+    `trust_timeout>0` — один запрос доверия: одно соединение, одна пара ключей, один вопрос
+    на экране телефона и столько секунд на ответ. Время вышло — TRUST_STUCK, а не
+    «ждём Доверять» по кругу."""
     t0 = time.monotonic()
+    ld = None
+    сведения = {}
     try:
         ld = await create_using_usbmux(
-            serial=serial, autopair=True, pair_timeout=trust_timeout,
-            label="PintelKiosk", pairing_records_cache_folder=pair_records_dir())
+            serial=serial, autopair=False, label="PintelKiosk",
+            pairing_records_cache_folder=pair_records_dir())
+        сведения = разобрать_сведения(getattr(ld, "all_values", None))
+        if not getattr(ld, "paired", False):
+            if trust_timeout <= 0:
+                await _закрыть(ld)
+                return LinkStatus(TRUST_PENDING, serial=serial or "", сведения=сведения)
+            await ld.pair(timeout=trust_timeout)                 # ключи и вопрос — один раз
+            if not await ld.validate_pairing():
+                raise FatalPairingError("телефон согласился, но сеанс не открылся")
+            сведения = разобрать_сведения(getattr(ld, "all_values", None)) or сведения
+        st = LinkStatus(READY, lockdown=ld, serial=getattr(ld, "udid", "") or serial or "",
+                        сведения=сведения)
+        st.timings["подключение_с"] = round(time.monotonic() - t0, 2)
+        return st
     except PairingDialogResponsePendingError:
-        return LinkStatus(TRUST_PENDING, serial=serial or "",
-                          сведения=await сведения_без_доверия(serial))
+        await _закрыть(ld)
+        # ждали отведённое время и не дождались: вопрос висит нетронутым или не появился
+        return LinkStatus(TRUST_STUCK if trust_timeout > 0 else TRUST_PENDING,
+                          serial=serial or "", сведения=сведения)
     except (UserDeniedPairingError,):
-        return LinkStatus(TRUST_DENIED, serial=serial or "",
-                          сведения=await сведения_без_доверия(serial))
+        await _закрыть(ld)
+        return LinkStatus(TRUST_DENIED, serial=serial or "", сведения=сведения)
     except (PasswordRequiredError, PasscodeRequiredError):
+        await _закрыть(ld)
         return LinkStatus(LOCKED, serial=serial or "",
-                          сведения=await сведения_без_доверия(serial))
+                          сведения=сведения or await сведения_без_доверия(serial))
     except (NotTrustedError, NotPairedError):
-        return LinkStatus(TRUST_PENDING, serial=serial or "",
-                          сведения=await сведения_без_доверия(serial))
+        await _закрыть(ld)
+        # Это не «ждём Доверять»: телефон ОТКАЗАЛ по уже существующей паре. Сотруднику
+        # надо переподключить кабель, а не смотреть на телефон в ожидании плашки.
+        return LinkStatus(TRUST_LOST, serial=serial or "",
+                          сведения=сведения or await сведения_без_доверия(serial))
     except (NoDeviceConnectedError, DeviceNotFoundError):
+        await _закрыть(ld)
         return LinkStatus(NO_DEVICE)
     except (ConnectionFailedToUsbmuxdError, MuxException):
+        await _закрыть(ld)
         return LinkStatus(NO_DRIVER)
     except IncorrectModeError as e:
         # Телефон отвечает не lockdown, а restored — это режим восстановления. Сотрудник
         # видел «Ошибка связи с телефоном (IncorrectModeError: …)» и переподключал кабель по
         # кругу: за один вечер такого набралось полторы сотни строк в журнале точки.
+        await _закрыть(ld)
         return LinkStatus(RESTORE_MODE, detail=str(e)[:160], serial=serial or "")
+    except asyncio.CancelledError:
+        await _закрыть(ld)
+        raise
     except (FatalPairingError, PairingError, ConnectionFailedError) as e:
-        return LinkStatus(ERROR, detail=f"{type(e).__name__}: {e}")
+        await _закрыть(ld)
+        return LinkStatus(ERROR, detail=f"{type(e).__name__}: {e}", сведения=сведения)
     except Exception as e:
-        return LinkStatus(ERROR, detail=f"{type(e).__name__}: {e}")
-    st = LinkStatus(READY, lockdown=ld, serial=getattr(ld, "udid", "") or serial or "")
-    st.timings["подключение_с"] = round(time.monotonic() - t0, 2)
-    return st
+        await _закрыть(ld)
+        return LinkStatus(ERROR, detail=f"{type(e).__name__}: {e}", сведения=сведения)
 
 
 async def второе_соединение(ld):
@@ -205,33 +266,113 @@ async def второе_соединение(ld):
 
 ЖДАТЬ_ПОДКЛЮЧЕНИЕ = 12.0        # сколько ждём ответа lockdown при подключении
 ЖДАТЬ_ДИАГНОСТИКУ = 6.0         # ...и на одну попытку открыть службу диагностики
+ЖДАТЬ_ДОВЕРИЕ = 60.0            # ...и сколько держим один вопрос «Доверять» на телефоне
 
 
-async def wait_ready(poll=1.5, on_status=None, deadline=None):
+def _итог_запроса(задача):
+    """Чем кончился запрос доверия. connect() сам ничего не бросает, но задачу могли снять."""
+    try:
+        return задача.result()
+    except asyncio.CancelledError:
+        return LinkStatus(TRUST_PENDING)
+    except Exception as e:                                       # noqa: BLE001
+        return LinkStatus(ERROR, detail=f"{type(e).__name__}: {e}")
+
+
+async def wait_ready(poll=1.5, on_status=None, deadline=None, отмена=None, сдаться=(), грация=2.0):
     """Цикл ожидания до READY. on_status(LinkStatus) зовётся при смене состояния.
+
+    Запрос доверия — ОДИН на одно подключение кабеля: он уходит задачей на `ЖДАТЬ_ДОВЕРИЕ`
+    секунд, и пока она жива, цикл к телефону не подключается вовсе — смотрит только список
+    USB. Так вопрос на экране телефона никто не сбивает. Кабель выдернули — задача снята,
+    воткнули снова — спрашиваем заново. Время вышло — показываем TRUST_STUCK и больше не
+    спрашиваем: пусть сотрудник переподключит кабель, а не смотрит на «ждём Доверять».
+
+    `отмена` — проверка «работу отменили» (вызывается на каждом круге).
+    `сдаться` — состояния, на которых возвращаемся, не дожидаясь READY, но только если они
+    держатся дольше `грация` секунд: usbmuxd замечает воткнутый кабель не сразу, и первое
+    «телефона нет» сразу после начала сделки ещё ничего не значит.
 
     Предел на само подключение обязателен: без него цикл зависает ВНУТРИ connect(), а не
     между опросами, и свой `deadline` соблюсти не может — окно кассы остаётся «подключаем»
     навсегда."""
     last = None
-    while True:
-        st_name, detail, devs = await list_usb()
-        if st_name != READY:
-            st = LinkStatus(st_name, detail)
-        else:
-            try:
-                st = await asyncio.wait_for(connect(serial=devs[0].serial, trust_timeout=0.0),
-                                            ЖДАТЬ_ПОДКЛЮЧЕНИЕ)
-            except asyncio.TimeoutError:
-                st = LinkStatus(ERROR, detail=f"lockdown не ответил за {ЖДАТЬ_ПОДКЛЮЧЕНИЕ:g} с")
-        if on_status and (last is None or st.state != last.state):
-            on_status(st)
+    запрос = None            # задача одного вопроса «Доверять»
+    спрошено = ""            # серийник, которому его уже задали в это подключение кабеля
+    итог_доверия = None      # чем он кончился: отказ, застряло
+    с_каких_пор = time.monotonic()                               # когда состояние стало таким
+
+    def сказать(st):
+        nonlocal last, с_каких_пор
+        if last is None or st.state != last.state:
+            с_каких_пор = time.monotonic()
+            if on_status:
+                on_status(st)
         last = st
-        if st.state == READY:
-            return st
-        if deadline and time.monotonic() > deadline:
-            return st
-        await asyncio.sleep(poll)
+        return st
+
+    async def снять():
+        """Убрать запрос доверия. Он мог успеть закончиться удачей ровно в этот миг —
+        тогда соединение надо закрыть, а не бросить открытым на ушедшем телефоне."""
+        nonlocal запрос
+        if запрос is None:
+            return
+        задача, запрос = запрос, None
+        задача.cancel()
+        try:
+            итог = await задача
+        except (asyncio.CancelledError, Exception):              # noqa: BLE001
+            return
+        if итог is not None and итог.lockdown is not None:
+            await _закрыть(итог.lockdown)
+
+    try:
+        while True:
+            if отмена is not None and отмена():
+                return last or LinkStatus(NO_DEVICE)
+            состояние, detail, devs = await list_usb()
+            serial = devs[0].serial if devs else ""
+            if состояние != READY:
+                await снять()                                    # кабеля нет — вопрос ни к чему
+                спрошено, итог_доверия = "", None
+                st = сказать(LinkStatus(состояние, detail))
+            elif запрос is not None and serial == спрошено:
+                if запрос.done():
+                    st = _итог_запроса(запрос)
+                    запрос = None
+                    итог_доверия = None if st.state == READY else st
+                    сказать(st)
+                    if st.state == READY:
+                        return st
+                else:
+                    # вопрос висит на экране телефона — к аппарату не лезем
+                    st = сказать(last if last is not None and last.state == TRUST_PENDING
+                                 else LinkStatus(TRUST_PENDING, serial=serial))
+            else:
+                await снять()
+                try:
+                    st = await asyncio.wait_for(connect(serial=serial, trust_timeout=0.0),
+                                                ЖДАТЬ_ПОДКЛЮЧЕНИЕ)
+                except asyncio.TimeoutError:
+                    st = LinkStatus(ERROR, detail=f"lockdown не ответил за {ЖДАТЬ_ПОДКЛЮЧЕНИЕ:g} с")
+                if st.state == TRUST_PENDING and serial and serial == спрошено:
+                    # этому аппарату уже спрашивали и не вышло: держим тот ответ, а не
+                    # «нажмите Доверять» по кругу над телефоном без плашки
+                    st = итог_доверия or st
+                сказать(st)
+                if st.state == READY:
+                    return st
+                if st.state == TRUST_PENDING and serial and serial != спрошено:
+                    спрошено, итог_доверия = serial, None
+                    запрос = asyncio.ensure_future(
+                        connect(serial=serial, trust_timeout=ЖДАТЬ_ДОВЕРИЕ))
+            if st.state in сдаться and time.monotonic() - с_каких_пор >= грация:
+                return st
+            if deadline and time.monotonic() > deadline:
+                return st
+            await asyncio.sleep(poll)
+    finally:
+        await снять()
 
 
 async def open_diagnostics(ld, attempts=6, delays=(0.5, 1.0, 1.5, 2.0, 3.0, 3.0)):

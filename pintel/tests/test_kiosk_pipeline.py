@@ -113,7 +113,8 @@ def _без_живых_потоков():
 def fake_core(monkeypatch):
     snap = _слепок_из_файла()                    # как у живой проверки: с отчётами о сбоях
     snap.pop("repair_history", None)
-    async def wait_ready(on_status=None, deadline=None): return FakeStatus()
+    async def wait_ready(on_status=None, deadline=None, отмена=None, сдаться=()):
+        return FakeStatus()
     async def open_diag(ld, attempts=6, delays=None): return object(), 1
     async def collect(ld, diag, log=None, **kw): return _без_диска(snap) if kw.get("память") is False else dict(snap)
     monkeypatch.setattr(worker.connect, "wait_ready", wait_ready)
@@ -406,7 +407,7 @@ def _прошлая_обстановка(fake_core, monkeypatch, tmp_path):
         serial = rep["паспорт"]["udid"]
         lockdown = замок
 
-    async def wait_ready(on_status=None, deadline=None):
+    async def wait_ready(on_status=None, deadline=None, отмена=None, сдаться=()):
         return Статус()
 
     monkeypatch.setattr(worker.connect, "wait_ready", wait_ready)

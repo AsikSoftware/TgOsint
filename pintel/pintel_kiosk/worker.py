@@ -26,7 +26,7 @@ from pintel_core.analysis import обязательное
 from pintel_core.analysis import report as report_mod
 from pintel_core.analysis import sealed as sealed_mod
 from pintel_core.devicelink import connect, repair_history, snapshot, tether
-from pintel_core.devicelink.connect import READY
+from pintel_core.devicelink.connect import NO_DEVICE, READY
 from pintel_core.external import rfs, sickw
 
 from .client import ServerError
@@ -258,8 +258,7 @@ class Pipeline(QThread):
 
     async def _main(self):
         self._loop = asyncio.get_running_loop()
-        self._step("connect", "run", "ждём «Доверять»")
-        st = None
+        self._step("connect", "run", "подключаем телефон")
         сказано = None
 
         def связь(s):
@@ -271,15 +270,15 @@ class Pipeline(QThread):
                 сказано = s.state
             self.status.emit(s.state, s.human)
 
-        while not self.cancel.is_set():
-            st = await connect.wait_ready(on_status=связь, deadline=time.monotonic() + 2.0)
-            if st.state == READY:
-                break
-            if st.state == "NO_DEVICE":
-                self.failed.emit("телефон отключили")
-                return
-            await asyncio.sleep(0.5)
+        # Своего круга здесь больше нет: цикл ожидания сам держит один вопрос «Доверять» на
+        # одно подключение кабеля. Перезапуск его каждые две секунды и был той самой
+        # причиной, по которой телефон вопроса не показывал.
+        st = await connect.wait_ready(on_status=связь, отмена=self.cancel.is_set,
+                                      сдаться=(NO_DEVICE,))
         if self.cancel.is_set():
+            return
+        if st.state != READY:
+            self.failed.emit("телефон отключили" if st.state == NO_DEVICE else st.human)
             return
         ld = st.lockdown
         self.serial = st.serial
@@ -444,14 +443,12 @@ class Pipeline(QThread):
         """Связь оборвалась посреди чтения — ждём, пока телефон вернётся на кабель.
         → новое соединение; None — отменили или не дождались (тогда `failed` уже сказан)."""
         до = time.monotonic() + ЖДАТЬ_ТЕЛЕФОН_С
-        while not self.cancel.is_set():
-            st = await connect.wait_ready(deadline=time.monotonic() + 2.0)
-            if st.state == READY:
-                return st.lockdown
-            if time.monotonic() > до:
-                self.failed.emit("связь с телефоном пропала и не вернулась — проверьте кабель и порт")
-                return None
-            await asyncio.sleep(0.5)
+        st = await connect.wait_ready(deadline=до, отмена=self.cancel.is_set)
+        if self.cancel.is_set():
+            return None
+        if st.state == READY:
+            return st.lockdown
+        self.failed.emit("связь с телефоном пропала и не вернулась — проверьте кабель и порт")
         return None
 
     async def _прочитать_телефон(self, ld):

@@ -292,6 +292,60 @@ async def привязать(message: Message, state: FSMContext):
         await message.answer(kiosk_core.текст_привязки_обновления(сотрудник.first_name, точка))
         return
     await message.answer(kiosk_core.текст_привязки(сотрудник.first_name, точка))
+    await _напомнить_о_незакрытой(message, сотрудник, код)
+
+
+# Статусы сделки, у которой ещё нет исхода. Те же статусы знает сервер кассы
+# (pintel_server/services/ocenka_media.py: НЕЗАКРЫТЫЕ) — решает он, а здесь они нужны
+# только чтобы прислать сотруднику карточку. Меняете список — меняйте в обоих местах.
+НЕЗАКРЫТЫЕ = (1, 2, 4)        # «Оценен», «Ожидает оценку», «Редактирование»
+
+
+async def _незакрытая(user_id: int, кроме_кода: str):
+    """Последняя сделка этого сотрудника с кассы без исхода. → (номер, статус) | None.
+
+    Только последняя и только с кассы: старые брошенные сделки и заведённые в боте руками
+    запирать работу на точке не должны.
+    """
+    async with async_session_factory() as session:
+        строка = (await session.execute(text(
+            "SELECT d.id, d.status_id FROM kiosk_media m JOIN devices d ON d.id = m.device_id "
+            "WHERE m.user_id = :u AND m.code <> :c ORDER BY d.id DESC LIMIT 1"),
+            {"u": int(user_id), "c": str(кроме_кода or "")})).mappings().first()
+    if not строка or строка["status_id"] not in НЕЗАКРЫТЫЕ:
+        return None
+    return int(строка["id"]), int(строка["status_id"])
+
+
+async def _напомнить_о_незакрытой(message: Message, сотрудник, код: str) -> None:
+    """Прошлая оценка этого сотрудника не закрыта — сразу даём её карточку с кнопками.
+
+    Касса следующую оценку не начнёт, пока сделку не выкупят или не закроют с причиной:
+    брошенная сделка не говорит, почему телефон не купили, и бонуса за оценку сотруднику
+    не даёт — за ноябрь так пропало 516 диагностик из 3493. Искать её в переписке руками
+    долго, поэтому карточку бот присылает сам, в ответ на тот же QR.
+
+    Своя осечка здесь ничего не ломает: привязка уже записана, а про саму сделку касса
+    скажет сотруднику сама — она спрашивает сервер.
+    """
+    try:
+        долг = await _незакрытая(сотрудник.id, код)
+        if not долг:
+            return
+        from keyboards import keyboards
+        from utils.utils import create_tex
+        номер, статус = долг
+        язык = getattr(сотрудник, "lang", None) or "ru"
+        await message.answer(
+            f"⚠️ Прошлая оценка не закрыта — сделка № {номер}.\n"
+            "Касса не начнёт следующую, пока эта не закрыта: выкупите её или закройте с "
+            "причиной — бонус за оценку начислится сразу.")
+        await message.answer(await create_tex(номер, язык),
+                             reply_markup=keyboards.reopened_deal_kb(язык, номер, статус))
+    except Exception as exc:                                     # noqa: BLE001
+        logging.getLogger(__name__).warning(
+            "kiosk: про незакрытую сделку сотрудника %s не напомнить: %s",
+            getattr(сотрудник, "id", "?"), exc)
 
 
 @router_kiosk_media.message(F.text.regexp(СТАРТ.pattern))

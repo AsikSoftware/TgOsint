@@ -1069,3 +1069,113 @@ def test_a_closed_deal_gets_the_closed_status_right_away(бот_модуль, mo
 
     assert статус(закрыть=True) == бот_модуль.kiosk_core.СТАТУС_ЗАКРЫТ
     assert статус() == бот_модуль.kiosk_core.СТАТУС_АВТО      # обычная сделка — как раньше
+
+
+# ─── пока прошлую оценку не закрыли, следующей не будет ─────────────────────────────
+
+def _карточка_сделки(monkeypatch):
+    """Подменные keyboards и create_tex: карточку сделки рисует сам бот, своим кодом."""
+    звали = []
+
+    def reopened_deal_kb(язык, device_id, status_id=None):
+        звали.append((язык, device_id, status_id))
+        return f"карточка {язык}/{device_id}/{status_id}"
+
+    async def create_tex(device_id, язык, redact=False):
+        return f"<b>Сделка № {device_id}</b>"
+
+    keyboards_мод = types.ModuleType("keyboards")
+    внутри = types.ModuleType("keyboards.keyboards")
+    внутри.reopened_deal_kb = reopened_deal_kb
+    keyboards_мод.keyboards = внутри
+    utils_мод = types.ModuleType("utils")
+    utils_utils = types.ModuleType("utils.utils")
+    utils_utils.create_tex = create_tex
+    utils_мод.utils = utils_utils
+    for имя, модуль in (("keyboards", keyboards_мод), ("keyboards.keyboards", внутри),
+                        ("utils", utils_мод), ("utils.utils", utils_utils)):
+        monkeypatch.setitem(sys.modules, имя, модуль)
+    return звали
+
+
+class Письма:
+    """Чат сотрудника: что бот ему прислал и с какими кнопками."""
+
+    def __init__(self):
+        self.письма = []
+
+    async def answer(self, text=None, reply_markup=None, **k):
+        self.письма.append((text, reply_markup))
+
+
+def _последняя(бот_модуль, monkeypatch, сделка):
+    журнал = []
+
+    def ответы(текст, пар):
+        if "FROM kiosk_media m JOIN devices d" in текст:
+            return сделка
+        return None
+
+    monkeypatch.setattr(бот_модуль, "async_session_factory", lambda: Сессия(журнал, ответы))
+    return журнал
+
+
+def test_the_last_kiosk_deal_without_an_outcome_is_the_one_that_holds_the_point(бот_модуль, monkeypatch):
+    """Держит только последняя сделка с кассы и только без исхода. Выкупленную, закрытую и
+    ждущую приемку (её уже выкупили) не считаем, пустой статус — тоже: это поломка данных, а
+    не брошенная сделка, и запирать из-за неё работу на точке нельзя."""
+    for статус, держит in ((1, True), (2, True), (4, True), (3, False), (5, False),
+                           (6, False), (None, False)):
+        _последняя(бот_модуль, monkeypatch, {"id": 7311, "status_id": статус})
+        долг = asyncio.run(бот_модуль._незакрытая(5, "ABCD12"))
+        assert (долг == (7311, статус)) is держит, статус
+    _последняя(бот_модуль, monkeypatch, None)        # сделок с кассы у сотрудника нет вовсе
+    assert asyncio.run(бот_модуль._незакрытая(5, "ABCD12")) is None
+
+    # Спрашиваем ровно одну сделку — последнюю, и только свою: по сотруднику и мимо своего
+    # кода. Запрос без этих условий держал бы сотрудника чужой сделкой.
+    журнал = _последняя(бот_модуль, monkeypatch, {"id": 7311, "status_id": 1})
+    asyncio.run(бот_модуль._незакрытая(5, "ABCD12"))
+    текст, пар = журнал[0]
+    assert "ORDER BY d.id DESC LIMIT 1" in текст and "m.user_id = :u" in текст
+    assert "m.code <> :c" in текст and пар == {"u": 5, "c": "ABCD12"}
+
+
+def test_the_employee_gets_the_hanging_deal_card_right_from_the_qr(бот_модуль, monkeypatch):
+    """Сотрудник отсканировал QR на кассе — и сразу получил карточку незакрытой сделки с
+    кнопками «Выкуп» и «Закрыть». Иначе её пришлось бы искать в переписке: касса знает
+    только номер, а закрывают сделку в боте.
+
+    Карточку рисует сам бот (`create_tex`, `reopened_deal_kb`) — свою здесь не выдумываем:
+    разойдись они, сотрудник увидел бы две разные сделки под одним номером."""
+    звали = _карточка_сделки(monkeypatch)
+    _последняя(бот_модуль, monkeypatch, {"id": 7311, "status_id": 1})
+    чат = Письма()
+    сотрудник = types.SimpleNamespace(id=5, lang="kz", first_name="Асылбек")
+    asyncio.run(бот_модуль._напомнить_о_незакрытой(чат, сотрудник, "ABCD12"))
+
+    предупреждение, карточка = чат.письма
+    assert "7311" in предупреждение[0] and "не закрыта" in предупреждение[0]
+    assert "бонус за оценку" in предупреждение[0].lower()     # сотруднику видно, зачем это
+    assert карточка[0] == "<b>Сделка № 7311</b>"
+    assert карточка[1] == "карточка kz/7311/1" and звали == [("kz", 7311, 1)]
+
+    # исход есть — молчим: привязка прошла, и мешать сотруднику незачем
+    чат = Письма()
+    _последняя(бот_модуль, monkeypatch, {"id": 7311, "status_id": 5})
+    asyncio.run(бот_модуль._напомнить_о_незакрытой(чат, сотрудник, "ABCD12"))
+    assert чат.письма == []
+
+
+def test_a_failed_reminder_does_not_break_the_binding(бот_модуль, monkeypatch):
+    """Напоминание — мелочь рядом с привязкой: она уже записана, а про саму сделку касса
+    скажет сотруднику сама (она спрашивает сервер). Поэтому своя поломка здесь не падает
+    наружу и привязку не рушит."""
+    def упасть():
+        raise RuntimeError("база отвалилась")
+
+    monkeypatch.setattr(бот_модуль, "async_session_factory", упасть)
+    чат = Письма()
+    asyncio.run(бот_модуль._напомнить_о_незакрытой(
+        чат, types.SimpleNamespace(id=5, lang="ru"), "ABCD12"))
+    assert чат.письма == []

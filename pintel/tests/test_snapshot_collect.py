@@ -803,3 +803,34 @@ def test_the_phone_says_what_it_is_even_before_trust(monkeypatch):
         raise ConnectionRefusedError("нет телефона")
     monkeypatch.setattr(c, "create_using_usbmux", не_вышло)
     assert прогнать(c.сведения_без_доверия("UDID")) == {}, "подсказка не должна ронять подключение"
+
+
+def test_a_broken_io_service_plan_does_not_silently_skip_driver_nodes(тихо):
+    """План IOService сорвался, дерево устройств прочиталось — карта узлов получилась
+    непустой, но драйверных узлов в ней нет: в IODeviceTree их не бывает ни у одной модели.
+
+    Раньше по такой карте молча пропускались ВСЕ драйверные узлы, и первым — аккумулятор.
+    03.12.2026 на Байтереке так встал iPhone 15 Pro: здоровье батареи не прочиталось три
+    чтения подряд, а без него касса не выбирает колонку прайса и заключение не выдаёт.
+    В журнале было только «шаг battery: warn не прочиталась».
+    """
+    т = Телефон()
+    т.snap["ioreg_planes"] = {"IODeviceTree": {"children": [{"IORegistryEntryName": "baseband"},
+                                                            {"IORegistryEntryName": "charger"}]}}
+    snap = прогнать(snapshot.collect(т, т, память=False))
+    пропущено = snap["quality"].get("нет_в_карте") or []
+    assert "AppleSmartBattery" not in пропущено, f"узел пропустили по карте: {пропущено}"
+    assert (snap["nodes"] or {}).get("AppleSmartBattery"), "телефон про аккумулятор не спросили"
+    assert report_mod.build(snap)["батарея"]["здоровье_%"] is not None
+
+
+def test_a_read_map_still_saves_the_seconds_on_nodes_the_model_has_not_got(тихо):
+    """Карта прочиталась — оптимизация на месте: узла, которого у модели нет вовсе
+    (у iPhone 17 Pro нет AIDBus), по пять секунд не ждём."""
+    т = Телефон()
+    есть = [{"IORegistryEntryName": и} for и in ("AppleSmartBattery", "AppleCLCD2", "product")]
+    т.snap["ioreg_planes"] = {"IOService": {"children": есть},
+                              "IODeviceTree": {"children": [{"IORegistryEntryName": "baseband"}]}}
+    snap = прогнать(snapshot.collect(т, т, память=False))
+    assert "AIDBus" in (snap["quality"].get("нет_в_карте") or [])
+    assert (snap["nodes"] or {}).get("AppleSmartBattery"), "то, что в карте есть, читаем"

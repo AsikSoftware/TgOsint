@@ -952,6 +952,10 @@ async def collect(ld, diag, log=lambda *a: None, жив=None, память=True,
         names = collect_entry_names(tree) if tree else set()
         quality["время_с"]["карта"] = round(time.monotonic() - t, 2)
         quality["узлов_в_карте"] = len(names)
+        if not names:
+            # Иначе на точке видно только «шаг battery: warn не прочиталась», и почему —
+            # непонятно: ломается карта узлов, а жалоба приходит на аккумулятор.
+            log("карта узлов не прочиталась — спрашиваем телефон про каждый узел")
 
         # Дерево устройств целиком: все *-serial-num, device-colors, wifi-module-sn
         # любой модели попадают в слепок, даже если мы о них ещё не знаем.
@@ -960,6 +964,21 @@ async def collect(ld, diag, log=lambda *a: None, жив=None, память=True,
         dtree = await прочитать_план("IODeviceTree", "ioreg:IODeviceTree")
         quality["время_с"]["дерево"] = round(time.monotonic() - t, 2)
         names_all = set(names) | (collect_entry_names(dtree) if dtree else set())
+        # Карте верим только тогда, когда прочитан план IOService: драйверные узлы
+        # (AppleSmartBattery, AppleCLCD2, AppleMultitouchDevice, AuthCP…) есть ТОЛЬКО там,
+        # в IODeviceTree их не бывает ни у одной модели — проверено по 1455 слепкам точек.
+        #
+        # Телефон может отдать паспорт и дерево устройств, но сорвать план IOService (так
+        # ведут себя 15 Pro и 15 Pro Max). Тогда карта получалась непустой — и по ней молча
+        # пропускались ВСЕ драйверные узлы: ни здоровья батареи, ни калибровки панели, ни
+        # проверки Apple по кабелю. 03.12.2026 на Байтереке так встал iPhone 15 Pro: три
+        # чтения подряд без здоровья батареи, а это обязательное поле (им выбирается колонка
+        # прайса), и касса не смогла выдать заключение вовсе. В журнале при этом было одно
+        # слово «не прочиталась» — про карту узлов ни звука.
+        #
+        # Сорвался план — спрашиваем телефон про каждый узел, как было до этой оптимизации.
+        # Лишние секунды дешевле непрочитанного обязательного поля.
+        карта = names_all if names else set()
 
         cam_names = pick_names(names, CAMERA_RE, CAMERA_FALLBACK)
         nvme_names = pick_names(names, NVME_RE, NVME_FALLBACK)
@@ -971,7 +990,7 @@ async def collect(ld, diag, log=lambda *a: None, жив=None, память=True,
         for name in FIXED_NODES:
             # Драйверных узлов, которых нет в карте телефона, не ждём по 5 секунд:
             # у iPhone 17 Pro нет AIDBus (USB-C) — это не сбой чтения, а устройство другое.
-            if names_all and name[0].isupper() and name not in names_all:
+            if карта and name[0].isupper() and name not in карта:
                 nodes[name] = None
                 quality["нет_в_карте"].append(name)
                 continue
@@ -979,7 +998,7 @@ async def collect(ld, diag, log=lambda *a: None, жив=None, память=True,
                                        ждать=ЖДАТЬ_ОТВЕТА)
         nodes["prox"] = None
         for n in pick_names(names_all, PROX_RE, PROX_FALLBACK):
-            if names_all and n not in names_all:
+            if карта and n not in карта:
                 continue
             v = await _retry(lambda n=n: diag.ioregistry(name=n), n, quality, tries=2, связь=связь,
                              ждать=ЖДАТЬ_ОТВЕТА)
@@ -1020,7 +1039,7 @@ async def collect(ld, diag, log=lambda *a: None, жив=None, память=True,
         for key, (rx, fallback) in OPTIONAL_NODES.items():
             nodes[key] = None
             for n in pick_names(names_all, rx, fallback):
-                if names_all and n not in names_all:
+                if карта and n not in карта:
                     continue
                 v = await узел_по_возможности(n, diag.ioregistry(name=n))
                 if v:
@@ -1032,7 +1051,7 @@ async def collect(ld, diag, log=lambda *a: None, жив=None, память=True,
         # Проверка подлинности Apple по кабелю: узлы AuthCP. Ради них не ждём человека у
         # телефона — телефон читает тот же вердикт отсюда сам.
         for имя in AUTHCP_NODES:
-            if names_all and имя not in names_all:
+            if карта and имя not in карта:
                 nodes[имя] = None           # у этой модели такого сопроцессора нет вовсе
                 continue
             nodes[имя] = await узел_по_возможности(имя, diag.ioregistry(name=имя)) or None

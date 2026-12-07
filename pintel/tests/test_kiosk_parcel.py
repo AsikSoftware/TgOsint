@@ -949,3 +949,123 @@ def test_a_parcel_without_the_mandatory_values_is_held_not_opened(бот_мод�
     зап["сделка"].update({"phone_status": бот_модуль.kiosk_core.СТАТУС_НОВЫЙ,
                           "akb_exact": None, "panic_full": None})
     assert asyncio.run(бот_модуль._прочие_беды(зап, строка)) == []
+
+
+# ─── «Закрыть» на кассе: оценка была, выкупа не будет ────────────────────────────────
+
+class БотСКнопками(ФейкБот):
+    """Тот же фейк, но помнит и клавиатуру: в закрытии она и есть главное."""
+
+    def __init__(self):
+        super().__init__()
+        self.клавиатуры = []
+
+    async def send_message(self, chat_id=None, text=None, reply_markup=None, **k):
+        self.клавиатуры.append(reply_markup)
+        return await super().send_message(chat_id=chat_id, text=text, **k)
+
+
+def _причины(monkeypatch):
+    """Подменные keyboards: список причин у бота свой, и повторять его здесь нельзя."""
+    звали = []
+
+    def cause(язык, device_id):
+        звали.append((язык, device_id))
+        return f"кнопки причин {язык}/{device_id}"
+
+    keyboards_мод = types.ModuleType("keyboards")
+    внутри = types.ModuleType("keyboards.keyboards")
+    внутри.cause = cause
+    keyboards_мод.keyboards = внутри
+    monkeypatch.setitem(sys.modules, "keyboards", keyboards_мод)
+    monkeypatch.setitem(sys.modules, "keyboards.keyboards", внутри)
+    return звали
+
+
+def test_a_closed_deal_is_not_parked_waiting_for_the_media(бот_модуль, monkeypatch):
+    """Закрытой сделке фото и видео не нужны: карточку никто не откроет, аппарат никто не
+    выкупит. Просить их — значит держать посылку в таблице обмена и ждать того, чего не
+    будет: сотрудник отдал телефон клиенту и ушёл."""
+    строка, взяли, беды, созданы = _без_медиа(бот_модуль, monkeypatch,
+                                              _полная(бот_модуль, закрыть=True))
+    бот = ФейкБот()
+    asyncio.run(бот_модуль._обработать_посылку(бот, "ABCD12"))
+    assert взяли == ["ABCD12"] and созданы == ["ABCD12"] and not беды
+    assert not any("Пришлите" in т for _, т in бот.письма)
+
+
+def test_closing_asks_the_employee_for_the_reason_and_calls_no_admin(бот_модуль, monkeypatch):
+    """Причину выбирает сотрудник в боте, своими кнопками — теми же, что при закрытии
+    сделки из бота. Своего списка причин здесь нет нарочно: нажатие обрабатывает сам бот —
+    он пишет причину, ставит «Закрыт» и начисляет бонус за оценку. Повтори это здесь — и
+    бонус считался бы в двух местах.
+
+    Администратора не зовём: оценивать закрытую сделку некому и незачем."""
+    звали = _причины(monkeypatch)
+
+    async def магазины():
+        return [{"id": 14, "shop_name": "16/38 Pintel"}]
+
+    async def вставить(посылка, строка, нажал=None):
+        return {"id": 7311, "статус": бот_модуль.kiosk_core.СТАТУС_ЗАКРЫТ, "цена": None,
+                "оценщик": "Асылбек", "точка": "16/38", "lang": "ru"}
+
+    async def сотрудник(chat_id):
+        return types.SimpleNamespace(lang="kz", first_name="Асылбек", last_name="Н.")
+
+    monkeypatch.setattr(бот_модуль, "_магазины", магазины)
+    monkeypatch.setattr(бот_модуль, "_вставить", вставить)
+    monkeypatch.setattr(бот_модуль, "_сотрудник", сотрудник)
+    monkeypatch.setattr(бот_модуль, "_позвать_дальше",
+                        lambda *a, **k: pytest.fail("закрытую сделку администратору не несут"))
+
+    строка = {"code": "ABCD12", "chat_id": 777, "user_id": 5, "shop_id": 14,
+              "device_id": None, "photos": None, "video": None, "checks": None}
+    бот = БотСКнопками()
+    сделка, куда = asyncio.run(бот_модуль._создать(
+        бот, "ABCD12", _полная(бот_модуль, закрыть=True), строка))
+
+    assert сделка["id"] == 7311 and "причину" in куда
+    чат, текст = бот.письма[0]
+    assert чат == 777 and "7311" in текст and "За что закрываем" in текст
+    assert "Бонус за оценку" in текст                    # сотруднику видно, за что ему платят
+    assert звали == [("kz", 7311)] and бот.клавиатуры == ["кнопки причин kz/7311"]
+
+
+def test_a_closed_deal_gets_the_closed_status_right_away(бот_модуль, monkeypatch):
+    """Статус ставим сразу, не дожидаясь причины. Иначе до первого нажатия в боте сделка
+    висела бы как «ожидает оценку», звала администратора и попала в его очередь — а
+    оценивать её незачем."""
+    database_database = types.ModuleType("database.database")
+    database_database.AsyncOrm = type("AsyncOrm", (), {})
+    monkeypatch.setitem(sys.modules, "database.database", database_database)
+
+    async def нет_колонки(*a):
+        return False
+
+    async def автоцена(device_id):
+        return 185000
+
+    async def точка(shop_id):
+        return "16/38 Pintel"
+
+    monkeypatch.setattr(бот_модуль, "_есть_колонка", нет_колонки)
+    monkeypatch.setattr(бот_модуль, "_автоцена", автоцена)
+    monkeypatch.setattr(бот_модуль, "_имя_точки", точка)
+
+    def статус(**замены):
+        def ответы(текст, пар):
+            if текст.startswith("SELECT id FROM users"):
+                return 41
+            if текст.startswith("INSERT INTO devices"):
+                return 7311
+            return None
+
+        журнал = _справочник(бот_модуль, monkeypatch, ответы)
+        итог = asyncio.run(бот_модуль._вставить(_полная(бот_модуль, **замены), dict(СТРОКА)))
+        (_, поля), = [x for x in журнал if x[0].startswith("UPDATE devices SET price_grade_auto")]
+        assert поля["s"] == итог["статус"], "в базу ушёл один статус, а вызвавшему вернулся другой"
+        return поля["s"]
+
+    assert статус(закрыть=True) == бот_модуль.kiosk_core.СТАТУС_ЗАКРЫТ
+    assert статус() == бот_модуль.kiosk_core.СТАТУС_АВТО      # обычная сделка — как раньше

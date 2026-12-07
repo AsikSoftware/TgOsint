@@ -143,6 +143,10 @@ HEALTH_PARTS = {"Battery", "Display", "Camera", "FaceID", "BackGlass", "MTUB", "
                 "CoverGlass", "TouchID", "FrontCamera", "LogicBoard"}
 # iOS 16 пишет имя детали строчными — приводим к нашему написанию
 _КАНОН = {имя.lower(): имя for имя in list(HEALTH_PARTS) + list(COMPONENT_ALIAS)}
+# Имена, которые мы умеем назвать по-русски. Всё остальное в заводской печати — метка
+# прошивки из четырёх букв (vcrt, tcrt, HmCl, pfcl, CtCl, GpCl, CmCl, AlsH…), а не имя
+# детали. Такую метку нельзя показывать клиенту: в сертификате она выглядела иероглифами.
+ИЗВЕСТНЫЕ_ДЕТАЛИ = set(RU) | set(HEALTH_PARTS) | set(COMPONENT_ALIAS)
 
 # Сила формата: по ней решается, какой источник главнее, когда их несколько. На iOS 26
 # записи и словарь состояния приходят ОДНИМ всплеском, и до этой правки запись, пришедшая
@@ -230,17 +234,33 @@ FDR_БЕЗ_РЕМОНТА = re.compile(r"no repair happened", re.I)
 FDR_ПРОВЕРКА = re.compile(r"FDR Validation status:\s*(\w+)", re.I)
 
 
-def _dict_keys(body):
-    """Ключи верхнего уровня из печати словаря Apple: '    Display =     {…};' → Display."""
-    keys, depth = [], 0
+def _dict_pairs(body):
+    """Печать словаря Apple → [(ключ, первое значение в кавычках)].
+
+    Значение нужно потому, что часть ключей — не имена деталей, а четырёхбуквенные метки
+    прошивки (vcrt, tcrt, HmCl, pfcl…). Имени детали в метке нет, зато внутри лежит её
+    серийник, и по нему деталь опознаётся однозначно:
+        Unsealed: { vcrt = ( "F8Y…AJCIDXHTI-F126DF03" ); }
+    Значения нет — отдаём пустую строку, но ключ не теряем."""
+    пары, depth = [], 0
     for ln in body.split("\n"):
-        if depth == 0:
+        начало = depth == 0
+        if начало:
             m = re.match(r"^\s*\"?([A-Za-z]\w*)\"?\s*=", ln)
             if m:
-                keys.append(m.group(1))
+                пары.append([m.group(1), ""])
+        if пары and not пары[-1][1]:
+            зн = re.search(r'"([^"\n]+)"', ln.split("=", 1)[-1] if начало else ln)
+            if зн:
+                пары[-1][1] = зн.group(1)
         depth += ln.count("{") + ln.count("(") - ln.count("}") - ln.count(")")
         depth = max(depth, 0)
-    return keys
+    return [(k, v) for k, v in пары]
+
+
+def _dict_keys(body):
+    """Ключи верхнего уровня из печати словаря Apple: '    Display =     {…};' → Display."""
+    return [k for k, _ in _dict_pairs(body)]
 
 
 def parse_delta(line):
@@ -252,6 +272,20 @@ def parse_delta(line):
 def parse_unsealed(line):
     m = UNSEALED_RE.search(line)
     return _dict_keys(m.group(1)) if m else None
+
+
+def значения_печати(line):
+    """{ключ: серийник} из строк «delta components» и «Unsealed».
+
+    Нужно, чтобы метку прошивки опознать по серийнику, а не печатать её клиенту."""
+    out = {}
+    for выражение in (DELTA_RE, UNSEALED_RE):
+        m = выражение.search(line)
+        if m:
+            for k, v in _dict_pairs(m.group(1)):
+                if v:
+                    out[k] = v
+    return out
 
 
 def synthesize(meta):
@@ -277,9 +311,16 @@ def synthesize(meta):
         for comp in BASE_COMPONENTS:
             items[comp] = {"деталь": RU.get(comp, comp), "код": 0, "меняли": False, "бу": False, "дата": "",
                            "источник": "сверка с заводской печатью"}
+    значения = meta.get("печать_значения") or {}
     for comp in unknown:
         items[comp] = {"деталь": RU.get(comp, comp), "код": 0, "меняли": True, "бу": False, "дата": "",
                        "неизвестная": True, "источник": "сверка с заводской печатью"}
+        if comp not in ИЗВЕСТНЫЕ_ДЕТАЛИ:
+            # Метка прошивки: имени детали в ней нет, зато есть серийник. Деталь опознает
+            # сверка серийников (analysis/parts.py), и строка склеится с уже найденной
+            # деталью вместо того, чтобы встать в сертификат отдельной непонятной строкой.
+            items[comp]["тег"] = True
+            items[comp]["серийник"] = значения.get(comp, "")
     return items
 
 
@@ -648,6 +689,8 @@ class Listener:
             self.meta["unsealed"] = unsealed
             if unsealed:
                 self.buf.append(line if line.endswith("\n") else line + "\n")
+        if delta is not None or unsealed is not None:
+            self.meta.setdefault("печать_значения", {}).update(значения_печати(line))
         if (self.meta["дельта"] is not None or self.meta["unsealed"] is not None) and not self.items:
             self._слить(synthesize(self.meta))
             self._формат("заключение FDR: ремонта не было (iOS 18)" if self.meta.get("fdr")

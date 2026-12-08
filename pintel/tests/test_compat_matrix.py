@@ -250,20 +250,25 @@ def test_report_says_plainly_that_ios15_cannot_confirm():
 # Общее правило отчёта: «отсутствие данных НЕ превращается в вердикт». Ниже — места, где оно
 # нарушалось молча, то есть проверка выглядела целой, а часть её просто не состоялась.
 
-def test_a_missing_touch_key_is_not_zero_errors():
-    """num(None) = 0, и «ключа нет» выглядело как «критических ошибок нет»: тачскрин получал
-    зелёный из ничего, да ещё и подтверждал деталь «Экран» по кабелю. Apple уже переносила
-    ключи (ёмкости батареи в iOS 26) — молчание узла обязано читаться как «нет данных»."""
-    from pintel_core.analysis import pairing
-    assert pairing.touch({"Critical Errors": 0}) == (True, 0)
-    assert pairing.touch({"Critical Errors": 3}) == (False, 3)
-    assert pairing.touch({"ChipRevision": "B2"}) == (None, None)     # узел есть, ключа нет
+def test_a_touch_controller_error_bit_is_not_a_screen_replacement():
+    """Отметка контроллера касания не говорит о подлинности экрана и в отчёт не попадает.
+
+    «Critical Errors» у AppleMultitouchDevice — маска из 32 бит (Apple называет их
+    MultitouchCriticalErrorBit0…31), то есть отметки о РАБОТЕ сенсора. Пока правило было
+    «не ноль → экран не подтверждён», 59 телефонов из 1486 унесли клиенту сертификат с
+    «Экран: не подтверждена», и у 12 из них Apple в тот же момент называла экран
+    оригинальным. Внутри поколения бит стоял один и тот же (11 у 11/12, 1+7 у 13/14, 23 и
+    24 у 15/16) — это свойство прошивки. Подлинность экрана показывают ответ Apple,
+    стекло↔панель и калибровка, и только они."""
     snap = _snap("iphone12_ios26_anon.snapshot.json")
-    snap["nodes"]["AppleMultitouchDevice"].pop("Critical Errors", None)
-    rep = report_mod.build(snap)
-    assert rep["сигналы"]["Тачскрин"]["ок"] is None
-    assert not any("критических ошибок нет" in str(d.get("почему")) 
-                   for d in rep["детали_вердикт"]["детали"])
+    for значение in (0, 2048, 8388608):
+        snap["nodes"]["AppleMultitouchDevice"]["Critical Errors"] = значение
+        rep = report_mod.build(snap)
+        assert "Тачскрин" not in rep["сигналы"]
+        assert "критических ошибок" not in json.dumps(rep, ensure_ascii=False, default=str)
+        экран = [d for d in rep["детали_вердикт"]["детали"] if d["ключ"] == "Display"]
+        assert экран and all(d["статус"] == "ok" for d in экран), экран
+        assert rep["детали_вердикт"]["итог"] != "замена"
 
 
 def test_a_battery_node_without_capacities_is_not_a_read_battery():

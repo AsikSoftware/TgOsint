@@ -19,7 +19,7 @@ from . import authcp, serials
 # сигнал сопряжения → какой детали он касается (для склейки с журналом)
 SIGNAL_PART = {
     "Face ID ↔ плата": "FaceID", "Taptic ↔ плата": "Taptic", "Экран: калибровка": "Display",
-    "Экран: стекло ↔ панель": "Display", "Датчик приближения": "Proximity", "Тачскрин": "Display",
+    "Экран: стекло ↔ панель": "Display", "Датчик приближения": "Proximity",
     "Основная камера": "Camera", "Сверхширокая": "Camera", "Телефото": "Camera",
 }
 PART_RU = {"FaceID": "Face ID", "Display": "Экран", "Camera": "Камера", "Taptic": "Taptic Engine",

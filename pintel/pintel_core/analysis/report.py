@@ -47,7 +47,7 @@ def build(snap):
     if has_face_id(pas["код_модели"]) is False:            # у SE нет Face ID — сверка его не показывает
         hist.pop("FaceID", None)
     hist_ok, hist_why = rh_mod.supported(pas["код_модели"], pas["ios"])
-    for sig_name, hist_key in (("Face ID ↔ плата", "FaceID"),):
+    for sig_name, hist_key in (("Face ID ↔ плата", "FaceID"), ("Тачскрин", "Display")):
         h = hist.get(hist_key)
         # Закрыть дыру кабеля может только НАСТОЯЩЕЕ подтверждение Apple — сверка с заводской
         # печатью или проверка компонентов. Одни записи обслуживания с нулями подтверждением
@@ -168,7 +168,7 @@ def build(snap):
     for name, s in sig.items():
         if s["ок"] is False:
             stop.append(f"{name}: {s['почему']}")
-        elif (s["ок"] is None and name in ("Face ID ↔ плата", "Taptic ↔ плата")
+        elif (s["ок"] is None and name in ("Face ID ↔ плата", "Taptic ↔ плата", "Тачскрин")
               and parts_v["итог"] == "неполно"):
             # «нет данных» портит вердикт, только если деталь не подтверждена НИ одним каналом
             unknown.append(f"{name}: {s['почему']}")

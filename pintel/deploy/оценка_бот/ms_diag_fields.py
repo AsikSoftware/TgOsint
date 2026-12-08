@@ -54,6 +54,7 @@ BASE = "https://api.moysklad.ru/api/remap/1.2"
     ('Деталь: Акб', 'boolean'),
     ('Деталь: Экран', 'boolean'),
     ('Деталь: Стекло экрана', 'boolean'),
+    ('Деталь: Тачскрин', 'boolean'),
     ('Деталь: Face ID', 'boolean'),
     ('Деталь: Taptic Engine', 'boolean'),
     ('Деталь: Датчик приближения', 'boolean'),

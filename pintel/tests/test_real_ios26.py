@@ -34,7 +34,7 @@ def test_iphone12_ios26_reads_like_ios18():
     assert rep["nand"]["прошивка"] == "561.100.7" and rep["nand"]["прошивка_совпала_с_nvme"] is True
     sig = rep["сигналы"]
     for k in ("Face ID ↔ плата", "Taptic ↔ плата", "Экран: калибровка", "Экран: стекло ↔ панель",
-              "Датчик приближения"):
+              "Датчик приближения", "Тачскрин"):
         assert sig[k]["ок"] is True, (k, sig[k])
     assert rep["правовой"]["mdm"] is False and rep["правовой"]["найти_iphone"] == "включён"
     assert len(rep["apple_история"]) == 5 and not any(v["меняли"] for v in rep["apple_история"].values())

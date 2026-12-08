@@ -175,6 +175,14 @@ MARKER = "CRRepairHistoryItem"
 # выбрасывает всё, что не про ремонт.
 RELATED = ("repair", "CoreRepair", "mobilerepaird", "battery health")
 
+# Сколько ждать, если раздел на телефоне так и не открыли. Померено по журналу точек за
+# 8 дней (174 открытия): середина — 11 секунд, 80% открывают за 15, 91% за 30. А 59
+# ожиданий кончились ничем, прождав в среднем 45 секунд и до 91 — всё это время клиент
+# стоит у стойки. Поэтому ждём 30 и выходим. Потерять нечего: слушатель журнала работает
+# дальше, пока телефон на кабеле, и раздел, открытый позже, дописывает и отчёт, и
+# сертификат, и оценку (`worker._дослушать_apple`).
+НЕ_ОТКРЫЛИ_С = 30.0
+
 # Nov 11 12:52:15 iPhone powerd[51] <Notice>: Updated battery health
 #     (packId=0 flags=4 state=0 maxCap=79 cycleCount=1064)
 # Сверено на живых аппаратах 11.11.2026: maxCap — ровно то число, что стоит на экране
@@ -822,7 +830,8 @@ class Listener:
             return "opened_unknown"
         return "waiting"
 
-    async def wait(self, seconds, keep_going=None, on_tick=None, grace=2.0, unknown_quiet=8.0, settle=5.0):
+    async def wait(self, seconds, keep_going=None, on_tick=None, grace=2.0, unknown_quiet=8.0,
+                   settle=5.0, не_открыли=НЕ_ОТКРЫЛИ_С):
         """Ждать вердикт не дольше seconds (или пока keep_going() истинно).
         После первой записи — добрать grace секунд (записи идут пачкой; если у Apple
         есть записи о ремонте, а деталей ещё нет — ждём их дольше), а пока журнал по теме
@@ -831,6 +840,8 @@ class Listener:
         Если раздел открыт, но ни один известный формат не встретился, а журнал по
         теме затих на unknown_quiet секунд — выходим: формат этой iOS не распознан,
         сырьё сохранено, клиента дальше не держим.
+        `не_открыли` — через сколько секунд бросить ожидание, если раздел на телефоне так
+        и не открыли (None — ждать всё отведённое время).
         → (items, raw, секунд_ждали)."""
         start = time.monotonic()
         while True:
@@ -843,6 +854,10 @@ class Listener:
             elif (unknown_quiet and self.meta["раздел_открыт"] and self.last_related_at
                   and now - self.last_related_at >= unknown_quiet):
                 self.meta["формат"] = self.meta["формат"] or "не распознан"
+                break
+            elif (не_открыли and not self.meta["раздел_открыт"]
+                  and now - start >= min(не_открыли, seconds)):
+                self.meta["не_открыли_за"] = round(now - start)
                 break
             if not self.found_at and (now - start >= seconds or (keep_going and not keep_going())):
                 break
@@ -880,10 +895,14 @@ class Listener:
 
 async def capture(ld, seconds=120, keep_going=None, on_tick=None, log=None):
     """Разовый захват (доктор): слушать до записей или до истечения времени.
+
+    Здесь ждём всё отведённое время, даже если раздел ещё не открыли: за доктором сидит
+    человек, который сам его и открывает, и торопить его незачем — в отличие от кассы,
+    где у стойки стоит клиент.
     Возвращает (items, сырой_текст, секунд_ждали)."""
     lst = Listener(ld, log=log)
     await lst.start()
     try:
-        return await lst.wait(seconds, keep_going=keep_going, on_tick=on_tick)
+        return await lst.wait(seconds, keep_going=keep_going, on_tick=on_tick, не_открыли=None)
     finally:
         await lst.stop()

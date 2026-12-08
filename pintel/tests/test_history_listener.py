@@ -712,3 +712,54 @@ def test_в_журнал_точки_не_сыплется_каждый_обры�
     обрывы = [s for s in строки if "оборвался" in s]
     assert lst.reconnects >= 30 and len(обрывы) <= 5
     assert any("больше не переподключаюсь" in s for s in строки)
+
+
+# ───────── раздел на телефоне так и не открыли ─────────
+
+def test_ne_zhdem_do_kontsa_esli_razdel_ne_otkryli(fake, monkeypatch):
+    """Клиент стоит у стойки, а касса молча выжидает всё отведённое время. По журналу точек
+    за 8 дней: раздел открывают в среднем за 11 секунд, 91% — за 30, а 59 ожиданий кончились
+    ничем, прождав в среднем 45 секунд и до 91. Поэтому ждём коротко и выходим."""
+    fake.script = [["noise\n"]]
+    monkeypatch.setattr(rh, "НЕ_ОТКРЫЛИ_С", 0.3)
+
+    async def scenario():
+        lst = rh.Listener(None, reconnect_delay=0.01)
+        await lst.start()
+        items, _raw, waited = await lst.wait(10, не_открыли=0.3)
+        await lst.stop()
+        return items, waited, lst.meta
+
+    items, waited, meta = asyncio.run(scenario())
+    assert items == {} and waited < 2, "ждали всё отведённое время вместо короткого предела"
+    assert meta.get("не_открыли_за") is not None, "в отчёте должно быть видно, почему вышли"
+
+
+def test_otkrytyy_razdel_zhdem_skolko_nado(fake):
+    """А вот если раздел открыли — короткий предел не при чём: телефон печатает вердикт не
+    мгновенно, и обрывать его на тридцатой секунде значило бы терять данные там, где человек
+    всё сделал правильно."""
+    fake.script = [["Preferences(CoreRepair) updateSpecifiersWithCompletionHandler\n"]]
+
+    async def scenario():
+        lst = rh.Listener(None, reconnect_delay=0.01)
+        await lst.start()
+        await asyncio.sleep(0.2)                     # раздел открылся
+        assert lst.meta["раздел_открыт"], "строка открытия раздела не распознана"
+        for l in BLOCK:                              # вердикт пришёл позже предела
+            lst._feed(l)
+        items, _raw, _waited = await lst.wait(10, не_открыли=0.01, grace=0.1)
+        await lst.stop()
+        return items, lst.meta
+
+    items, meta = asyncio.run(scenario())
+    assert set(items) == {"Battery", "Display", "FaceID"}
+    assert meta.get("не_открыли_за") is None
+
+
+def test_doktor_zhdet_cheloveka_a_ne_klienta(fake):
+    """У доктора короткого предела нет: за ним сидит человек, который сам открывает раздел,
+    и торопить его незачем."""
+    fake.script = [["noise\n"]]
+    items, _raw, waited = asyncio.run(rh.capture(None, seconds=0.5))
+    assert items == {} and waited >= 0.5, "доктор обязан отдать всё отведённое время"

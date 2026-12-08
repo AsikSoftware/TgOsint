@@ -2834,3 +2834,20 @@ def test_svyaz_proveryaetsya_do_raboty_a_ne_posle_otkaza(окно, monkeypatch):
     окно.go_home()
     окно.начать_сделку()
     assert not [1 for fn, _ in очередь if fn is kapp.apple_service.осмотр]
+
+
+def test_otkrytyy_razdel_otmechen_na_ekrane(окно):
+    """Шаги раздела Apple отмечаются по ходу: сотруднику нужно видеть, что его действие
+    дошло до кассы, иначе он делает всё заново."""
+    окно.s_work.show_prompt(True)
+    номера = [н.text() for н, _т in окно.s_work.apple_шаги]
+    assert номера == ["1", "2", "3"], номера
+
+    окно.s_work.apple_раздел_открыт(True)
+    номера = [н.text() for н, _т in окно.s_work.apple_шаги]
+    assert номера == ["✓", "✓", "3"], f"пройденные шаги не отмечены: {номера}"
+    assert "читаем" in окно.s_work.apple_ход.text()
+
+    окно.s_work.show_prompt(True)                       # новый телефон — отметки сброшены
+    assert [н.text() for н, _т in окно.s_work.apple_шаги] == ["1", "2", "3"]
+    assert окно.s_work.apple_ход.text() == ""

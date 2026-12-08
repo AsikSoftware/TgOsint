@@ -185,6 +185,7 @@ class Pipeline(QThread):
     status = Signal(str, str)                 # состояние связи: state, текст
     step = Signal(str, str, str)              # шаг: ключ, состояние (wait|run|done|warn|fail), подпись
     apple_prompt = Signal(bool)               # показать/скрыть панель «один шаг на телефоне»
+    apple_открыт = Signal(bool)               # телефон сказал журналом, что раздел открыли
     done = Signal(dict)                       # результат (отчёт, ответ сервера, …)
     # Паспорт прочитан (модель, IMEI) — это первые секунды проверки, а дальше идут журнал
     # Apple, база IMEI и реестр: ещё около минуты. Кому нужен только IMEI, тому ждать нечего:
@@ -733,12 +734,28 @@ class Pipeline(QThread):
             # Вердикт по деталям уже собран с кабеля (привязка + печать Apple). Журнал Apple —
             # только обогащение датами, поэтому ждём коротко и не держим клиента.
             secs = int(self.cfg.get("apple_history_seconds") or 45)
-            self._step("apple", "run", f"ждём один шаг на телефоне · {secs} с")
+            # Ждать молча и до конца незачем: пока раздел не открыли, предел свой и короткий
+            # (см. `repair_history.Listener.НЕ_ОТКРЫЛИ`), а на экране — что сделать, а не
+            # сколько осталось.
+            ждём = min(secs, repair_history.НЕ_ОТКРЫЛИ_С)
+            self._step("apple", "run", "возьмите телефон: Настройки → Основные → Об этом устройстве")
+            сказали_открыт = False
+
+            def шаг_apple(прошло):
+                nonlocal сказали_открыт
+                открыт = bool(listener.meta.get("раздел_открыт"))
+                if открыт and not сказали_открыт:
+                    сказали_открыт = True
+                    self.apple_открыт.emit(True)       # отметить пройденные шаги на экране
+                self.step.emit(
+                    "apple", "run",
+                    "экран открыт, читаем…" if открыт else
+                    f"возьмите телефон: Настройки → Основные → Об этом устройстве · "
+                    f"{max(0, int(ждём) - прошло)} с")
+
             items, raw, waited = await listener.wait(
                 secs, keep_going=lambda: not (self.skip_apple.is_set() or self.cancel.is_set()),
-                on_tick=lambda s: self.step.emit(
-                    "apple", "run", ("экран открыт, читаем…" if listener.meta.get("раздел_открыт")
-                                     else f"«Об этом устройстве» на телефоне · {max(0, secs - s)} с")))
+                on_tick=шаг_apple)
             self.apple_prompt.emit(False)
             # Ожидание кончилось — значит у шага есть ответ. Висеть он права не имеет:
             # «ждём Apple» без конца это не результат, а тупик, в котором сотрудник решает,
@@ -753,7 +770,11 @@ class Pipeline(QThread):
                 # его уже открыли; помогает закрыть «Настройки» целиком и зайти заново.
                 self._step("apple", "warn", "раздел открыт, вердикта телефон не прислал" + хвост)
             else:
-                self._step("apple", "warn", "раздел на телефоне не открывали" + хвост)
+                # Не тупик: слушатель журнала работает дальше, пока телефон на кабеле, и
+                # раздел, открытый сейчас, сам дописывает отчёт, сертификат и оценку. Раньше
+                # эта надпись выглядела как «поздно», и сотрудник его уже не открывал.
+                self._step("apple", "warn",
+                           "раздел на телефоне не открывали — откройте, данные дойдут сами" + хвост)
         snap["repair_history"], snap["repair_history_raw"] = items, raw
         meta = dict(getattr(listener, "meta", None) or {})
         meta.update({"статус": listener.state if hist_ok else "не поддерживается", "почему": hist_why})

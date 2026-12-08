@@ -271,7 +271,7 @@ async def _snapshot(args, cfg):
         lst = repair_history.Listener(ld, log=lambda m: say("  " + m))
         await lst.start()
         try:
-            items, raw, waited = await lst.wait(args.apple if ok_h else 0)
+            items, raw, waited = await lst.wait(args.apple if ok_h else 0, не_открыли=None)
         finally:
             await lst.stop()
         state = {"found": "получена", "opened_unknown": "раздел открыт, формат не распознан (строки сохранены)",
@@ -337,7 +337,7 @@ async def _apple(args, cfg):
     lst = repair_history.Listener(st.lockdown, log=lambda m: say("  " + m))
     await lst.start()
     try:
-        items, raw, waited = await lst.wait(args.seconds, unknown_quiet=None)
+        items, raw, waited = await lst.wait(args.seconds, unknown_quiet=None, не_открыли=None)
     finally:
         await lst.stop()
     say(json.dumps(items, ensure_ascii=False, indent=1) if items else f"вердикта нет за {waited} с ({lst.state})")
@@ -402,7 +402,7 @@ async def _reference(args, cfg):
         say(f"\n  Откройте на телефоне «Об этом устройстве» (если открыто — выйдите и зайдите снова).")
         say(f"  Строки «Детали и обслуживание» может не быть — это нормально, проверка всё равно уйдёт в журнал.")
         say(f"  Слушаю журнал {secs} с…")
-        items, raw, waited = await lst.wait(secs, unknown_quiet=None)
+        items, raw, waited = await lst.wait(secs, unknown_quiet=None, не_открыли=None)
     finally:
         await lst.stop()
     snap["repair_history"], snap["repair_history_raw"], snap["repair_history_meta"] = items, raw, lst.meta

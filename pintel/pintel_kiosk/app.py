@@ -1048,6 +1048,7 @@ class KioskWindow(QMainWindow):
         self.pipeline.status.connect(self.on_link_status)
         self.pipeline.step.connect(self.s_work.set_step)
         self.pipeline.apple_prompt.connect(self.s_work.show_prompt)
+        self.pipeline.apple_открыт.connect(self.s_work.apple_раздел_открыт)
         self.pipeline.прошлая.connect(self.прошлая_проверка)
         self.pipeline.done.connect(self.on_done)
         self.pipeline.history.connect(self.on_history)
@@ -1318,6 +1319,7 @@ class KioskWindow(QMainWindow):
         # как в сделке, и дожидаемся: при полной замене неоткрытый раздел означал бы, что мы
         # стираем то, что записали при выкупе.
         self.pipeline.apple_prompt.connect(self.s_ms.show_prompt)
+        self.pipeline.apple_открыт.connect(self.s_ms.apple_раздел_открыт)
         self.pipeline.history.connect(self._мс_история)
         # IMEI известен через секунды после подключения, а диагностика идёт ещё около минуты
         # (журнал Apple, база IMEI, реестр). Товар в МойСкладе ищем сразу — параллельно.

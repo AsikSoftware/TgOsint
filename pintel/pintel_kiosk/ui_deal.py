@@ -1091,6 +1091,10 @@ class WorkScreen(Screen):
         apple, ал = _фокус("Откройте на телефоне «Об этом устройстве»")
         ал.addWidget(label("Apple сама скажет, что менялось.", "muted", wrap=True))
         ал.addSpacing(10)
+        # Шаги нумерованы, и по ходу они отмечаются: телефон сам говорит журналом, что
+        # раздел открыли. Без отметки сотрудник не знает, дошло ли его действие до кассы, и
+        # делает всё заново — а раздел на втором заходе печатает кусок без вердикта.
+        self.apple_шаги = []
         for i, t in enumerate(("Настройки → Основные", "Об этом устройстве",
                                "«Детали и обслуживание» — если она есть"), 1):
             строка = QHBoxLayout()
@@ -1098,8 +1102,13 @@ class WorkScreen(Screen):
             номер = label(str(i), font_=font(FONT_NUM, 22, W.Bold), color=C["cyan"])
             номер.setFixedWidth(26)
             строка.addWidget(номер)
-            строка.addWidget(label(t, wrap=True, font_=font(FONT_TEXT, 24, W.DemiBold)), 1)
+            текст = label(t, wrap=True, font_=font(FONT_TEXT, 24, W.DemiBold))
+            строка.addWidget(текст, 1)
             ал.addLayout(строка)
+            self.apple_шаги.append((номер, текст))
+        ал.addSpacing(8)
+        self.apple_ход = label("", wrap=True, font_=font(FONT_TEXT, 20, W.Medium), color=C["cyan"])
+        ал.addWidget(self.apple_ход)
         ал.addStretch(1)
         ал.addWidget(label("Строки может не быть: Apple показывает её, только если деталь меняли.",
                            "muted", wrap=True))
@@ -1510,11 +1519,25 @@ class WorkScreen(Screen):
     def set_trouble(self, text):
         self.подсказка.setText(text)
 
+    def apple_раздел_открыт(self, открыт):
+        """Телефон сказал журналом, что раздел открыли: отмечаем пройденные шаги.
+
+        Это единственная обратная связь сотруднику о том, что его действие дошло. Пока её
+        не было, он видел один и тот же текст и начинал сначала — а «Настройки» на втором
+        заходе печатают короткий кусок без вердикта, и вердикта не было уже наверняка."""
+        for i, (номер, текст) in enumerate(self.apple_шаги):
+            пройден = открыт and i < 2
+            номер.setText("✓" if пройден else str(i + 1))
+            номер.setStyleSheet(f"color: {C['okdot'] if пройден else C['cyan']}")
+            текст.setStyleSheet(f"color: {C['muted'] if пройден else C['ink']}")
+        self.apple_ход.setText("Телефон открыл раздел — читаем. Не закрывайте его." if открыт else "")
+
     def show_prompt(self, on):
         """Шаг с разделом Apple занимает правую колонку, пока он нужен."""
         if self.отправлено:
             return
         if on:
+            self.apple_раздел_открыт(False)
             self.правая.setCurrentIndex(СТР_APPLE)
             return
         # Apple своё сказала (или промолчала) — теперь по каждой несверенной детали

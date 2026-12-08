@@ -935,3 +935,50 @@ def test_the_apple_step_says_what_the_cable_already_confirmed(fake_core, monkeyp
     assert any("аккумулятор" in (т or "").lower() for т in шаги_apple), шаги_apple
     деталь = next((d for d in итоги[0]["report"]["детали_вердикт"]["детали"] if d["ключ"] == "Battery"), None)
     assert деталь and "проверка Apple" in деталь["источник"], деталь
+
+
+class ОткрылиРаздел(FakeListener):
+    """Сотрудник открыл раздел на телефоне через мгновение после просьбы."""
+
+    async def wait(self, seconds, keep_going=None, on_tick=None, grace=2.0, unknown_quiet=8.0,
+                   settle=5.0, не_открыли=None):
+        for круг in range(4):
+            if круг == 2:
+                self.meta["раздел_открыт"] = True
+            if on_tick:
+                on_tick(круг)
+            await asyncio.sleep(0.02)
+        return {}, "", 0.1
+
+
+def test_shag_apple_govorit_chto_sdelat_i_otmechaet_otkrytyy_razdel(fake_core, monkeypatch):
+    """Шаг Apple раньше показывал «ждём один шаг на телефоне · 90 с» и больше ничего: ни что
+    сделать, ни дошло ли сделанное. Сотрудник начинал заново, а «Настройки» на втором заходе
+    печатают кусок без вердикта."""
+    QCoreApplication.instance() or QCoreApplication([])
+    monkeypatch.setattr(worker.repair_history, "Listener",
+                        lambda ld, log=None, **kw: ОткрылиРаздел(ld, log=log))
+    p = worker.Pipeline({"apple_history_seconds": 30, "currency": "₸", "sickw": False}, FakeClient(), None)
+    открыт = []
+    p.apple_открыт.connect(открыт.append)
+    события, итоги = _прогнать_с_хвостом(p)
+    p.cancel.set()
+    p.wait(3000)
+    assert итоги, события
+    шаги = [т for к, с, т in события if к == "apple"]
+    assert any("Настройки" in (т or "") for т in шаги), f"не сказано, что сделать: {шаги}"
+    assert any("читаем" in (т or "") for т in шаги), f"не сказано, что раздел открыт: {шаги}"
+    assert открыт == [True], f"про открытый раздел экрану сказано {открыт}, а надо один раз"
+
+
+def test_nezakrytyy_razdel_ne_tupik(fake_core, monkeypatch):
+    """Раздел не открыли — это не «поздно»: слушатель работает дальше, и открытый сейчас
+    раздел сам дописывает отчёт, сертификат и оценку. Прежняя надпись выглядела как
+    приговор, и сотрудник раздел уже не открывал."""
+    QCoreApplication.instance() or QCoreApplication([])
+    p = worker.Pipeline({"apple_history_seconds": 1, "currency": "₸", "sickw": False}, FakeClient(), None)
+    события, итоги = _прогнать_с_хвостом(p)
+    p.cancel.set()
+    p.wait(3000)
+    предупреждения = [т for к, с, т in события if к == "apple" and с == "warn"]
+    assert any("дойдут сами" in (т or "") for т in предупреждения), предупреждения

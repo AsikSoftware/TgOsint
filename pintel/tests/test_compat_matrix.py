@@ -262,8 +262,60 @@ def test_a_missing_touch_key_is_not_zero_errors():
     snap["nodes"]["AppleMultitouchDevice"].pop("Critical Errors", None)
     rep = report_mod.build(snap)
     assert rep["сигналы"]["Тачскрин"]["ок"] is None
-    assert not any("критических ошибок нет" in str(d.get("почему")) 
+    assert not any("ошибок нет" in str(d.get("почему")) or d.get("статус") == "errors"
                    for d in rep["детали_вердикт"]["детали"])
+
+
+def test_touch_errors_mean_original_with_errors_and_a_human_price():
+    """Отметки контроллера касания — «оригинальная, с ошибками», а не «не подтверждена».
+
+    Владелец, 08.12.2026: «клиенты орут что экран оригинальная а мы говорим что не
+    оригинальное… Такие должны идти на ручную оценку с этими данными». Так и было: 61
+    телефон из 1486 унёс сертификат со строкой «Экран: не подтверждена», причём у 12 из них
+    Apple в тот же момент называла экран оригинальным. «Critical Errors» — маска из 32 бит
+    (MultitouchCriticalErrorBit0…31), то есть отметки о РАБОТЕ сенсора.
+
+    Поэтому: деталь остаётся оригинальной, ошибки названы, вердикт деталей не «замена», а
+    сделка идёт человеку — статус «Присутствует дефект», при котором бот автоцену не даёт
+    (`автоцена_положена` отказывает любому статусу, кроме «Не был в ремонте», см.
+    test_kiosk_deal_core)."""
+    from pintel_core import receipt
+    from pintel_core.external import ocenka
+    snap = _snap("iphone12_ios26_anon.snapshot.json")
+
+    snap["nodes"]["AppleMultitouchDevice"]["Critical Errors"] = 0
+    rep = report_mod.build(snap)
+    экран = [d for d in receipt.данные_из_отчёта(rep)["детали"] if d["деталь"] == "Экран"]
+    assert [d["результат"] for d in экран] == ["оригинальная"], экран
+    assert ocenka.переклассифицировать("норма", rep)[0] == ocenka.СТАТУС_ЧИСТЫЙ
+
+    snap["nodes"]["AppleMultitouchDevice"]["Critical Errors"] = 8388608      # один бит из 32
+    rep = report_mod.build(snap)
+    стр = [d for d in rep["детали_вердикт"]["детали"] if d["ключ"] == "Display"]
+    assert [d["статус"] for d in стр] == ["errors"], стр
+    assert "контроллер касания записал ошибки (отметок: 1)" in стр[0]["почему"]
+    assert rep["детали_вердикт"]["итог"] != "замена"
+    экран = [d for d in receipt.данные_из_отчёта(rep)["детали"] if d["деталь"] == "Экран"]
+    assert [(d["результат"], d["вид"]) for d in экран] == [("оригинальная, с ошибками", "внимание")]
+    # замечание, а не стоп: стоп делал вердикт ПРОБЛЕМНЫЙ и ронял сделку в «был в ремонте»
+    assert any("контроллер касания" in x for x in rep["внимание"])
+    assert not any("касания" in x for x in rep["стоп"])
+    статус, причина = ocenka.переклассифицировать("норма", rep)
+    assert статус == ocenka.СТАТУС_ДЕФЕКТ and "цену назначает оценщик" in причина, причина
+
+
+def test_touch_errors_never_call_an_unconfirmed_screen_original():
+    """Смягчать можно только зелёный: подлинность никто не подтвердил — таблицу не трогаем.
+
+    Иначе «оригинальная, с ошибками» встало бы там, где про оригинальность не известно
+    ничего, и мы бы врали в другую сторону."""
+    from pintel_core.analysis import parts as parts_mod
+    сигналы = {"Экран: стекло ↔ панель": {"ок": False, "почему": "серийник стекла не совпадает"},
+               "Тачскрин": {"ок": False, "почему": "контроллер касания записал ошибки (отметок: 1)"}}
+    в = parts_mod.verdict({}, сигналы, {}, {}, {})
+    экран = [d for d in в["детали"] if d["ключ"] == "Display"]
+    assert [d["статус"] for d in экран] == ["bad"], экран
+    assert в["итог"] == "замена"
 
 
 def test_a_battery_node_without_capacities_is_not_a_read_battery():

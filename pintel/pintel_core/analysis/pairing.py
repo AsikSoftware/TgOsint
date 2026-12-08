@@ -92,6 +92,11 @@ def cameras(camera):
     return out
 
 
+# Имя сигнала про отметки контроллера касания. Оно же — имя поля «Деталь: Тачскрин» в
+# МойСкладе (external/ms_update), поэтому живёт в одном месте.
+КАСАНИЕ = "Тачскрин"
+
+
 def touch(touch_node):
     t = touch_node or {}
     if not t:
@@ -153,7 +158,14 @@ def signals(snap):
         if prod and deep(prod, "rosaline-serial-num") is None else "данных нет")
     if "AppleMultitouchDevice" not in absent:
         ok, errs = touch(n.get("AppleMultitouchDevice"))
-        put("Тачскрин", ok, "критических ошибок нет", f"критических ошибок: {errs}")
+        # «Critical Errors» — маска из 32 бит (Apple зовёт их MultitouchCriticalErrorBit0…31),
+        # то есть отметки о РАБОТЕ сенсора. Подлинностью экрана они не управляют (см. parts):
+        # 08.12.2026 вышло, что 61 телефон из 1486 унёс клиенту сертификат со «Экран: не
+        # подтверждена», а у 12 из них Apple в тот же момент называла экран оригинальным.
+        # Клиенты спорили — и были правы. Само число клиенту не говорит ничего, поэтому
+        # считаем отметки, а не маску.
+        put(КАСАНИЕ, ok, "ошибок нет",
+            f"контроллер касания записал ошибки (отметок: {bin(int(errs or 0)).count('1')})")
     for label, (why, ok2) in cameras(n.get("camera")).items():
         out[label] = {"ок": ok2, "почему": why}
     return out

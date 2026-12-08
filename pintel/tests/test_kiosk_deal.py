@@ -2209,6 +2209,35 @@ def test_the_price_page_says_only_what_cannot_be_seen(окно, monkeypatch):
         assert лишнее not in слова, лишнее
 
 
+def test_the_repair_button_works_while_the_program_is_still_looking_at_the_link(окно, monkeypatch):
+    """Осмотр связи перед работой не должен съедать нажатие сотрудника.
+
+    Сборка #359 (08.12.2026) упала именно на этом: осмотр, который идёт сам перед каждой
+    проверкой, поднимал тот же флаг «чиним связь», что и кнопка, — и нажатие молча
+    пропадало. На маке этого не видно (осмотр только на Windows), поэтому держим здесь
+    своим тестом: платформу подменяем, а поведение проверяем то же.
+    """
+    from pintel_core.devicelink import apple_service
+    попытки = []
+    monkeypatch.setattr(kapp.sys, "platform", "win32")
+    monkeypatch.setattr(окно, "_run", lambda fn, ok=None, err=None: попытки.append((fn, ok)))
+    monkeypatch.setattr(apple_service, "обеспечить",
+                        lambda сказать=None, принудительно=False: (apple_service.ГОТОВО, "готово"))
+    окно._связь_всегда = True
+    окно._кнопки_связи()
+    окно.cfg["ocenka_bot"] = "PintelOlxBot"
+    окно.начать_сделку()                         # здесь и начинается осмотр связи
+    assert окно._осматриваем_связь and not окно._чиним_связь, "осмотр не пошёл — тест смотрит не туда"
+
+    окно.s_work.b_связь.click()                   # сотрудник нажал, пока мы смотрим
+    assert окно._чиним_связь, "нажатие сотрудника пропало за осмотром"
+    assert not окно.s_work.b_связь.isEnabled()
+    # осмотр ответил позже — чужой экран он не трогает
+    окно._связь_осмотрели("перед проверкой", (apple_service.НЕТ_СЛУЖБЫ, "служба молчит"))
+    assert not окно._осматриваем_связь and окно._чиним_связь
+    assert not окно.s_work.b_связь.isEnabled(), "осмотр перебил починку сотрудника"
+
+
 def test_on_windows_the_repair_button_is_always_at_hand(окно, monkeypatch):
     """«В случае чего сотрудник нажал — и всё починилось»: на Windows кнопка «Починить связь»
     есть всегда — на экране ожидания и на экране сделки, пока телефон не прочитан, — а не

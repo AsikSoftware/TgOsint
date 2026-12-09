@@ -196,3 +196,64 @@ def test_telefon_ushel_v_mig_soglasiya_soedinenie_zakryto(monkeypatch):
     сопряжённые = [з for з in замки if з.paired]
     assert сопряжённые and all(з.закрыт for з in сопряжённые), \
         "соединение к ушедшему телефону осталось открытым"
+
+
+# ───────────── телефон отказал сам, плашки не было ─────────────
+
+class ЗамокОтказ(Замок):
+    """Телефон отвечает отказом мгновенно: первые `отказов` раз, потом соглашается."""
+    отказов = 99
+    задержка = 0.0
+
+    async def pair(self, timeout=None, private_key=None):
+        from pymobiledevice3.exceptions import UserDeniedPairingError
+        Замок.запросов += 1
+        await asyncio.sleep(self.задержка)
+        if Замок.запросов <= ЗамокОтказ.отказов:
+            raise UserDeniedPairingError()
+        self.paired = True
+
+
+def _кабель_с_отказом(monkeypatch, отказов, задержка=0.0):
+    замки = _кабель(monkeypatch, ["UDID"])
+    ЗамокОтказ.отказов, ЗамокОтказ.задержка = отказов, задержка
+
+    async def создать(serial=None, autopair=True, **k):
+        Замок.соединений += 1
+        замки.append(ЗамокОтказ(serial))
+        return замки[-1]
+
+    monkeypatch.setattr(c, "create_using_usbmux", создать)
+    monkeypatch.setattr(c, "ПАУЗЫ_ПОСЛЕ_ОТКАЗА", (0.02, 0.02))
+    return замки
+
+
+def test_мгновенный_отказ_переспрашиваем_и_телефон_доверяется(monkeypatch):
+    """Отказ за секунду — не человек нажал «Не доверять», а телефон отказал сам, плашки не
+    было. Неделя 7–9.12.2026: половина всех отказов пришла за 1–2 с, а касса писала
+    «нажали Не доверять» и требовала переткнуть кабель. Переспрашиваем сами."""
+    _кабель_с_отказом(monkeypatch, отказов=1)
+    st, состояния = _ждать(monkeypatch, 60)
+    assert st.state == c.READY, состояния
+    assert Замок.запросов == 2, f"один отказ, один повтор — а вопросов было {Замок.запросов}"
+    assert c.TRUST_RETRY in состояния and c.TRUST_DENIED not in состояния, состояния
+
+
+def test_отказывает_каждый_раз_говорим_правду_а_не_нажали_не_доверять(monkeypatch):
+    _кабель_с_отказом(monkeypatch, отказов=99)
+    st, состояния = _ждать(monkeypatch, 80)
+    assert st.state == c.TRUST_SILENT, состояния
+    assert Замок.запросов == 3, f"вопрос и два повтора, а было {Замок.запросов}"
+    assert "Экранное время" in st.human and "кабель" in st.human
+    assert "Не доверять" not in st.human, "обвинять сотрудника за отказ телефона нельзя"
+    assert состояния[-1] == c.TRUST_SILENT and состояния.count(c.TRUST_SILENT) == 1
+
+
+def test_отказ_человека_не_переспрашиваем(monkeypatch):
+    """Человек прочитал плашку и нажал «Не доверять» — его решение, спрашивать снова не
+    наше дело: переподключит кабель, если передумал."""
+    _кабель_с_отказом(monkeypatch, отказов=99, задержка=0.1)
+    monkeypatch.setattr(c, "МГНОВЕННЫЙ_ОТКАЗ_С", 0.05)
+    st, состояния = _ждать(monkeypatch, 40)
+    assert st.state == c.TRUST_DENIED and Замок.запросов == 1, (состояния, Замок.запросов)
+    assert c.TRUST_RETRY not in состояния

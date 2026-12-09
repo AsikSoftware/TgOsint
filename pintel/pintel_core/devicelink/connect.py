@@ -10,6 +10,9 @@
   TRUST_STUCK    — отведённое время вышло, а ответа нет: вопрос не нажали или он не появился
   TRUST_LOST     — телефон не принял сопряжение: он забыл этот компьютер
   TRUST_DENIED   — нажали «Не доверять»
+  TRUST_RETRY    — отказ пришёл быстрее, чем человек прочитал бы плашку: её не было,
+                   телефон отказал сам — переспрашиваем после паузы (два повтора)
+  TRUST_SILENT   — повторы не помогли: телефон отказывает сам, нужен кабель заново
   RESTORE_MODE   — телефон в режиме восстановления: по кабелю он не читается
   READY          — сопряжены, lockdown отвечает
   ERROR          — иное, с текстом
@@ -46,6 +49,9 @@ NO_DRIVER, NO_DEVICE, LOCKED, TRUST_PENDING, TRUST_DENIED, READY, ERROR = (
     "NO_DRIVER", "NO_DEVICE", "LOCKED", "TRUST_PENDING", "TRUST_DENIED", "READY", "ERROR")
 RESTORE_MODE = "RESTORE_MODE"
 TRUST_STUCK, TRUST_LOST = "TRUST_STUCK", "TRUST_LOST"
+# Телефон ответил отказом быстрее, чем человек успел бы прочитать плашку: её и не было.
+# TRUST_RETRY — спрашиваем ещё раз после паузы; TRUST_SILENT — не помогло, кабель заново.
+TRUST_RETRY, TRUST_SILENT = "TRUST_RETRY", "TRUST_SILENT"
 
 HUMAN = {
     NO_DRIVER: ("Служба Apple не отвечает. Программа чинит её сама: на экране ожидания — "
@@ -60,6 +66,12 @@ HUMAN = {
     TRUST_LOST: ("Телефон не принял этот компьютер — он забыл прошлое сопряжение. Отключите "
                  "кабель и подключите снова, разблокировав экран: телефон спросит «Доверять»."),
     TRUST_DENIED: "На телефоне нажали «Не доверять». Переподключите кабель и нажмите «Доверять».",
+    TRUST_RETRY: ("Телефон отказал сам, не показав запрос — спрашиваем ещё раз. Разблокируйте "
+                  "экран телефона."),
+    TRUST_SILENT: ("Телефон не показывает запрос «Доверять» — отказывает сам. Разблокируйте "
+                   "экран, отключите кабель и подключите снова. Не помогло — на телефоне: "
+                   "Настройки → Экранное время → Контент и конфиденциальность → "
+                   "Аксессуары: разрешить."),
     RESTORE_MODE: ("Телефон в режиме восстановления — в нём он по кабелю не читается. "
                    "Выведите его оттуда: нажмите и отпустите «громкость +», нажмите и "
                    "отпустите «громкость −», затем держите боковую кнопку, пока не появится "
@@ -114,7 +126,9 @@ class LinkStatus:
 
     @property
     def human(self):
-        строка = HUMAN.get(self.state, self.state) + (f" ({self.detail})" if self.detail and self.state == ERROR else "")
+        строка = HUMAN.get(self.state, self.state) + (
+            f" ({self.detail})" if self.detail and self.state in (ERROR, TRUST_RETRY, TRUST_SILENT,
+                                                                   TRUST_DENIED) else "")
         подпись = self.подпись_телефона
         return f"{подпись} — {строка}" if подпись else строка
 
@@ -196,6 +210,7 @@ async def connect(serial=None, trust_timeout=0.0):
     на экране телефона и столько секунд на ответ. Время вышло — TRUST_STUCK, а не
     «ждём Доверять» по кругу."""
     t0 = time.monotonic()
+    t_вопрос = None                 # когда ушёл запрос «Доверять»
     ld = None
     сведения = {}
     try:
@@ -207,6 +222,7 @@ async def connect(serial=None, trust_timeout=0.0):
             if trust_timeout <= 0:
                 await _закрыть(ld)
                 return LinkStatus(TRUST_PENDING, serial=serial or "", сведения=сведения)
+            t_вопрос = time.monotonic()
             await ld.pair(timeout=trust_timeout)                 # ключи и вопрос — один раз
             if not await ld.validate_pairing():
                 raise FatalPairingError("телефон согласился, но сеанс не открылся")
@@ -222,7 +238,12 @@ async def connect(serial=None, trust_timeout=0.0):
                           serial=serial or "", сведения=сведения)
     except (UserDeniedPairingError,):
         await _закрыть(ld)
-        return LinkStatus(TRUST_DENIED, serial=serial or "", сведения=сведения)
+        st = LinkStatus(TRUST_DENIED, serial=serial or "", сведения=сведения)
+        # За сколько пришёл отказ. Человек читает плашку и жмёт дольше четырёх секунд;
+        # отказ за секунду-две — телефон отказал сам, плашки не было (09.12.2026: половина
+        # всех «нажали Не доверять» за неделю пришла за 1–2 с).
+        st.timings["ответ_с"] = round(time.monotonic() - (t_вопрос or t0), 1)
+        return st
     except (PasswordRequiredError, PasscodeRequiredError):
         await _закрыть(ld)
         return LinkStatus(LOCKED, serial=serial or "",
@@ -267,6 +288,8 @@ async def второе_соединение(ld):
 ЖДАТЬ_ПОДКЛЮЧЕНИЕ = 12.0        # сколько ждём ответа lockdown при подключении
 ЖДАТЬ_ДИАГНОСТИКУ = 6.0         # ...и на одну попытку открыть службу диагностики
 ЖДАТЬ_ДОВЕРИЕ = 60.0            # ...и сколько держим один вопрос «Доверять» на телефоне
+МГНОВЕННЫЙ_ОТКАЗ_С = 4.0        # отказ быстрее — не человек нажал, а телефон отказал сам
+ПАУЗЫ_ПОСЛЕ_ОТКАЗА = (1.5, 4.0)  # и столько ждём перед повторным вопросом (два повтора)
 
 
 def _итог_запроса(задача):
@@ -300,6 +323,8 @@ async def wait_ready(poll=1.5, on_status=None, deadline=None, отмена=None,
     запрос = None            # задача одного вопроса «Доверять»
     спрошено = ""            # серийник, которому его уже задали в это подключение кабеля
     итог_доверия = None      # чем он кончился: отказ, застряло
+    повторов = 0             # сколько раз переспросили после мгновенного отказа
+    не_раньше = 0.0          # когда можно спросить снова (пауза после отказа)
     с_каких_пор = time.monotonic()                               # когда состояние стало таким
 
     def сказать(st):
@@ -326,6 +351,10 @@ async def wait_ready(poll=1.5, on_status=None, deadline=None, отмена=None,
         if итог is not None and итог.lockdown is not None:
             await _закрыть(итог.lockdown)
 
+    def мгновенный_отказ(st):
+        """Отказ быстрее, чем человек прочитал бы плашку: её не было, телефон отказал сам."""
+        return st.state == TRUST_DENIED and st.timings.get("ответ_с", 99.0) < МГНОВЕННЫЙ_ОТКАЗ_С
+
     try:
         while True:
             if отмена is not None and отмена():
@@ -334,20 +363,44 @@ async def wait_ready(poll=1.5, on_status=None, deadline=None, отмена=None,
             serial = devs[0].serial if devs else ""
             if состояние != READY:
                 await снять()                                    # кабеля нет — вопрос ни к чему
-                спрошено, итог_доверия = "", None
+                спрошено, итог_доверия, повторов, не_раньше = "", None, 0, 0.0
                 st = сказать(LinkStatus(состояние, detail))
             elif запрос is not None and serial == спрошено:
                 if запрос.done():
                     st = _итог_запроса(запрос)
                     запрос = None
-                    итог_доверия = None if st.state == READY else st
-                    сказать(st)
                     if st.state == READY:
+                        сказать(st)
                         return st
+                    if мгновенный_отказ(st):
+                        # Плашки не было. Переспрашиваем — на том же кабеле это выручало
+                        # (8 случаев из 39 за неделю); кончились повторы — честно говорим,
+                        # что телефон отказывает сам, а не «нажали Не доверять».
+                        за = st.timings.get("ответ_с")
+                        if повторов < len(ПАУЗЫ_ПОСЛЕ_ОТКАЗА):
+                            не_раньше = time.monotonic() + ПАУЗЫ_ПОСЛЕ_ОТКАЗА[повторов]
+                            повторов += 1
+                            спрошено, итог_доверия = "", None
+                            st = LinkStatus(TRUST_RETRY, serial=serial,
+                                            detail=f"отказ за {за:g} с, попытка {повторов + 1}",
+                                            сведения=st.сведения)
+                        else:
+                            st = LinkStatus(TRUST_SILENT, serial=serial,
+                                            detail=f"{повторов + 1} отказа подряд, каждый за {за:g} с",
+                                            сведения=st.сведения)
+                            st.timings["ответ_с"] = за
+                            итог_доверия = st
+                    else:
+                        итог_доверия = st
+                    сказать(st)
                 else:
                     # вопрос висит на экране телефона — к аппарату не лезем
                     st = сказать(last if last is not None and last.state == TRUST_PENDING
                                  else LinkStatus(TRUST_PENDING, serial=serial))
+            elif повторов and time.monotonic() < не_раньше and serial and last is not None \
+                    and last.state == TRUST_RETRY:
+                # пауза после мгновенного отказа: к телефону не лезем, ждём свой срок
+                st = last
             else:
                 await снять()
                 try:

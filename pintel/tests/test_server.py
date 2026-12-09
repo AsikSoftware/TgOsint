@@ -1603,3 +1603,63 @@ def test_the_colour_the_employee_picked_fills_the_empty_column(app):
     rep3 = {**rep, "цвет_сотрудником": "WHITE"}
     assert k.patch(f"/api/kiosk/evaluations/{r1['id']}", json={"report": rep3}, headers=H).status_code == 200
     db = SessionLocal(); assert db.get(Evaluation, r1["id"]).colour == "BLACK"; db.close()
+
+
+# ---------- запасная служба чёрного списка (09.12.2026) ----------
+
+_ПАСПОРТ_БЕЗ_ЧЁРНОГО = ('Model Description: IPHONE 16 PRO,ROW,256GB,WHITE TTNM<br>Warranty Status: Out Of Warranty<br>'
+                        'iCloud Lock: OFF<br>Sim-Lock Status: Unlocked<br>')
+_ПАСПОРТ_С_ЧЁРНЫМ = _ПАСПОРТ_БЕЗ_ЧЁРНОГО + 'Blacklist Status: Clean<br>'
+_ЗАПАСНАЯ_ЧИСТО = 'Manufacturer: Apple<br>Model: iPhone 16 Pro (A3293)<br>Blacklist Status: Clean<br>'
+
+
+def _sickw_по_службам(ответы, журнал):
+    """Подмена похода в Sickw: ответ по номеру службы, журнал — кого спросили."""
+    def fake_get(params, timeout=60):
+        журнал.append(int(params["service"]))
+        ответ = ответы[int(params["service"])]
+        if isinstance(ответ, Exception):
+            raise ответ
+        return {"status": "success", "result": ответ}
+    return fake_get
+
+
+def test_blacklist_comes_from_the_fallback_service_only_when_the_main_one_has_no_status(app, monkeypatch):
+    """09.12.2026 с 16:00 служба 61 отдавала весь паспорт Apple, но без строки «Blacklist
+    Status»; касса писала «проверка неполная», и каждая сделка шла к оценщику руками.
+    Запасная служба 54 стоит денег за запрос: зовётся только в этом случае и приносит
+    только чёрный список — её «Model: iPhone 16 Pro (A3293)» в паспорт не попадает."""
+    журнал = []
+    monkeypatch.setattr(sickw, "_get", _sickw_по_службам({61: _ПАСПОРТ_БЕЗ_ЧЁРНОГО, 54: _ЗАПАСНАЯ_ЧИСТО}, журнал))
+    H = точка("Запасная-служба", "pk_zapas_1")
+    k = TestClient(app)
+    r = k.post("/api/kiosk/sickw", json={"imei": "356938035643809"}, headers=H).json()
+    assert r["в_чёрном_списке"] is False and r["чёрный_список"] == "Clean"
+    assert r["запасная_служба"] == 54 and r["службы"] == [61, 54]
+    assert "A3293" not in str(r.get("модель")) and r["fmi_включён"] is False
+    assert журнал == [61, 54]
+    # второй раз — всё из общего кэша, в Sickw не ходим
+    r = k.post("/api/kiosk/sickw", json={"imei": "356938035643809"}, headers=H).json()
+    assert r["в_чёрном_списке"] is False and r["из_кэша"] is True and журнал == [61, 54]
+
+
+def test_fallback_service_is_not_asked_when_the_main_one_answers_with_the_status(app, monkeypatch):
+    журнал = []
+    monkeypatch.setattr(sickw, "_get", _sickw_по_службам({61: _ПАСПОРТ_С_ЧЁРНЫМ, 54: _ЗАПАСНАЯ_ЧИСТО}, журнал))
+    H = точка("Запасная-не-нужна", "pk_zapas_2")
+    r = TestClient(app).post("/api/kiosk/sickw", json={"imei": "356938035643817"}, headers=H).json()
+    assert r["в_чёрном_списке"] is False and "запасная_служба" not in r and r["службы"] == [61]
+    assert журнал == [61]
+
+
+def test_a_dead_fallback_service_keeps_the_main_answer_and_names_itself(app, monkeypatch):
+    """Легла и запасная — отвечаем тем, что есть: паспорт без чёрного списка, как раньше,
+    а в «ошибки_служб» видно, что 54-я не ответила. Касса из этого делает «проверка неполная»."""
+    журнал = []
+    monkeypatch.setattr(sickw, "_get", _sickw_по_службам({61: _ПАСПОРТ_БЕЗ_ЧЁРНОГО, 54: RuntimeError("Sickw (служба 54): timeout")}, журнал))
+    H = точка("Запасная-легла", "pk_zapas_3")
+    ответ = TestClient(app).post("/api/kiosk/sickw", json={"imei": "356938035643825"}, headers=H)
+    assert ответ.status_code == 200, ответ.text
+    r = ответ.json()
+    assert r["в_чёрном_списке"] is None and "запасная_служба" not in r
+    assert "54" in r["ошибки_служб"] and r["модель"] and журнал == [61, 54]

@@ -23,6 +23,10 @@ class Settings:
     kiosk_key: str = os.environ.get("PINTEL_KIOSK_KEY", "pintel-kiosk-2026")
     sickw_key: str = os.environ.get("PINTEL_SICKW_KEY", "")
     sickw_services: list = field(default_factory=lambda: _list_int(os.environ.get("PINTEL_SICKW_SERVICES", "61"), [61]))
+    # Запасная служба чёрного списка. Спрашивается ТОЛЬКО когда основная ответила без строки
+    # «Blacklist Status»: 09.12.2026 с 16:00 служба 61 отдавала паспорт Apple целиком, а чёрный
+    # список — нет, и каждая сделка уходила к оценщику руками. 54 = «WW BLACKLIST STATUS», 4 цента.
+    sickw_fallback_services: list = field(default_factory=lambda: _list_int(os.environ.get("PINTEL_SICKW_FALLBACK_SERVICES", "54"), [54]))
     # Таблица заявок с сайта: по ней киоск узнаёт, что по этому IMEI клиенту уже называли
     # цену онлайн. Ссылка живёт в окружении, а не в сборке: репозиторий открытый.
     requests_sheet_url: str = os.environ.get("PINTEL_REQUESTS_SHEET_URL", "")

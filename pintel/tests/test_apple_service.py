@@ -38,6 +38,10 @@ class Окружение:
         self.пакет_сумма, self.код_msi, self.согласие = пакет_сумма, код_msi, согласие
         self.зависла, self.шаблон = зависла, шаблон
         self.команды, self.скачано, self.повышений = [], [], []
+        # дескриптор службы Apple: как у обычной службы Windows, без права Users на запуск
+        self.sddl = ("D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)"
+                     "(A;;CCLCSWLOCRRC;;;IU)(A;;CCLCSWLOCRRC;;;SU)"
+                     "S:(AU;FA;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;WD)")
 
     def это_windows(self):
         return True
@@ -91,10 +95,14 @@ class Окружение:
             return 0, self.шаблон.format(код=КОДЫ[self.состояние], слово=self.состояние)
         if что == "qc":
             return 0, f"        Тип_запуска        : 2   {self.запуск}\n"
+        if что == "sdshow":
+            return 0, "\n" + self.sddl + "\n"
         if not self.права:
             return служба.ОТКАЗАНО, "[SC] Отказано в доступе."
         if что == "config":
             self.запуск = "AUTO_START"
+        elif что == "sdset":
+            self.sddl = команда[3]
         elif что == "stop":
             self.состояние, self.порт, self.зависла = "STOPPED", False, False
         elif что == "start" and self.запуск != "DISABLED":
@@ -222,8 +230,8 @@ def test_what_needs_admin_rights_is_named_not_attempted():
     assert чинить(Окружение(состояние="STOPPED", права=False)) == служба.НУЖНЫ_ПРАВА
     отключена = Окружение(состояние="STOPPED", запуск="DISABLED", права=True)
     assert чинить(отключена) == служба.НУЖНЫ_ПРАВА and not отключена.делали("start")
-    зависла = Окружение(состояние="RUNNING", порт=False, права=True)
-    assert чинить(зависла) == служба.НУЖНЫ_ПРАВА and not зависла.делали("stop")
+    зависла = Окружение(состояние="RUNNING", порт=False, права=False)
+    assert чинить(зависла) == служба.НУЖНЫ_ПРАВА and not зависла.делали("start")
 
 
 def test_outside_windows_there_is_nothing_to_fix():
@@ -514,3 +522,39 @@ def test_an_unreadable_tether_driver_is_never_called_switched_off():
     assert модем.драйвер(окр) == модем.НЕ_ЗНАЕМ
     assert модем.обеспечить(окр)[0] == модем.НЕ_ВЫШЛО
     assert модем.отключить(окр) is False and модем.включить(окр) is False
+
+
+# ───────────── зависшую службу перезапускаем сами, без окна «Разрешить?» ─────────────
+
+def test_a_hung_service_is_restarted_silently_once_users_may_do_it():
+    """Служба числится живой, а порт молчит. Раньше — только через окно прав, которое на
+    точках жали не всегда: за месяц 16 раз «не дала прав», а во время вопроса «Доверять»
+    служба отваливалась 68 раз, 13 из них кончились ничем. С правами, выданными один раз,
+    касса перезапускает её сама и молча."""
+    окр = Окружение(состояние="RUNNING", порт=False, права=True)
+    assert чинить(окр) == служба.ГОТОВО
+    assert окр.делали("stop") and окр.делали("start") and not окр.повышений
+    assert окр.порт and окр.состояние == "RUNNING"
+
+
+def test_the_one_time_admin_repair_lets_users_restart_the_service_later():
+    """Под администратором права выдаются один раз и не дублируются; чужие правила и аудит
+    остаются на месте."""
+    окр = Окружение(состояние="RUNNING", порт=False)
+    итог, _, _ = обеспечить(окр)
+    assert итог == служба.ГОТОВО and окр.повышений == [["--apple-setup"]]
+    assert окр.делали("sdset"), "права пользователям не выданы"
+    assert окр.sddl.count(служба.ПРАВА_ПОЛЬЗОВАТЕЛЯМ) == 1
+    assert окр.sddl.startswith("D:") and "S:(AU;FA;" in окр.sddl
+    assert "(A;;CCLCSWLOCRRC;;;IU)" in окр.sddl, "чужие правила доступа стёрты"
+    assert окр.sddl.index(служба.ПРАВА_ПОЛЬЗОВАТЕЛЯМ) < окр.sddl.index("S:"), "правило попало в аудит"
+    # второй раз — ничего не дописываем
+    окр.права = True
+    служба.дать_права_пользователям(окр)
+    assert окр.sddl.count(служба.ПРАВА_ПОЛЬЗОВАТЕЛЯМ) == 1 and len(окр.делали("sdset")) == 1
+
+
+def test_a_broken_descriptor_is_left_alone():
+    окр = Окружение(состояние="RUNNING", порт=True, права=True)
+    окр.sddl = "мусор"
+    assert служба.дать_права_пользователям(окр) is False and not окр.делали("sdset")

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Проверка сборки: в exe зашит НАШ значок, а не заглушка PyInstaller.
 
-    python tools/exe_icon.py dist\\pintel-kiosk\\pintel-kiosk.exe [ещё.exe …]
+    python tools/exe_icon.py dist\\PintelDiagnostics\\PintelDiagnostics.exe [ещё.exe …]
 
 Значок у exe пропадал дважды и оба раза молча: сборка зелёная, а в Проводнике серая
 заглушка. Поэтому после сборки сверяем побайтно — каждый кадр `icon.ico` обязан лежать

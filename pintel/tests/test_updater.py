@@ -15,7 +15,7 @@ import pytest
 
 from pintel_kiosk import updater
 
-АРХИВ = "pintel-kiosk_Windows_x64.zip"
+АРХИВ = "PintelDiagnostics_Windows_x64.zip"
 
 
 @pytest.fixture(autouse=True)
@@ -122,17 +122,17 @@ def test_unpack_refuses_to_write_outside_its_folder(tmp_path):
 def test_unpack_finds_the_program_folder(tmp_path):
     архив = tmp_path / "ok.zip"
     with zipfile.ZipFile(архив, "w") as z:
-        z.writestr("pintel-kiosk/pintel-kiosk.exe", "MZ")
-        z.writestr("pintel-kiosk/_internal/что-то.dll", "...")
+        z.writestr("PintelDiagnostics/PintelDiagnostics.exe", "MZ")
+        z.writestr("PintelDiagnostics/_internal/что-то.dll", "...")
     папка = updater.распаковать(str(архив), str(tmp_path / "новая"))
-    assert os.path.isfile(os.path.join(папка, "pintel-kiosk.exe"))
+    assert os.path.isfile(os.path.join(папка, "PintelDiagnostics.exe"))
 
 
 def test_unpack_without_the_exe_is_an_error(tmp_path):
     архив = tmp_path / "пусто.zip"
     with zipfile.ZipFile(архив, "w") as z:
         z.writestr("readme.txt", "ничего")
-    with pytest.raises(RuntimeError, match="нет pintel-kiosk.exe"):
+    with pytest.raises(RuntimeError, match="нет PintelDiagnostics.exe"):
         updater.распаковать(str(архив), str(tmp_path / "н"))
 
 
@@ -144,17 +144,17 @@ def test_update_keeps_what_the_point_put_next_to_the_exe(tmp_path):
     не требует списка имён, своё это всё, чего в новой сборке нет."""
     установлена, новая = tmp_path / "Pintel", tmp_path / "new"
     установлена.mkdir(), новая.mkdir()
-    (установлена / "pintel-kiosk.exe").write_text("старая", encoding="utf-8")
+    (установлена / "PintelDiagnostics.exe").write_text("старая", encoding="utf-8")
     (установлена / "принтер.ini").write_text("своё", encoding="utf-8")   # что угодно своё
-    (новая / "pintel-kiosk.exe").write_text("новая", encoding="utf-8")
+    (новая / "PintelDiagnostics.exe").write_text("новая", encoding="utf-8")
     (новая / "ПРОЧТИ.txt").write_text("из сборки", encoding="utf-8")
 
     перенесли = updater.перенести_своё(str(установлена), str(новая))
 
     assert "принтер.ini" in перенесли
     assert (новая / "принтер.ini").read_text(encoding="utf-8") == "своё"
-    assert (новая / "pintel-kiosk.exe").read_text(encoding="utf-8") == "новая"  # exe не трогаем
-    assert "pintel-kiosk.exe" not in перенесли
+    assert (новая / "PintelDiagnostics.exe").read_text(encoding="utf-8") == "новая"  # exe не трогаем
+    assert "PintelDiagnostics.exe" not in перенесли
 
 
 def test_update_does_not_drag_old_libraries_along(tmp_path):
@@ -174,12 +174,12 @@ def test_update_does_not_drag_old_libraries_along(tmp_path):
 def test_script_waits_backs_up_and_can_roll_back():
     """Сценарий подменяет папку, пока программа закрыта. Старая версия уезжает рядом:
     не поднимется новая — вернуть прежнюю можно руками."""
-    текст = updater.сценарий(r"C:\\u\\upd\\doctor-46\\pintel-kiosk", r"C:\\Pintel",
-                             r"C:\\Pintel\\pintel-kiosk.exe")
+    текст = updater.сценарий(r"C:\\u\\upd\\doctor-46\\PintelDiagnostics", r"C:\\Pintel",
+                             r"C:\\Pintel\\PintelDiagnostics.exe")
     assert "tasklist" in текст and "goto ожидание" in текст        # ждёт, пока exe закроется
     assert "C:\\\\Pintel.bak" in текст                             # старая версия сохранена
     assert текст.count("robocopy") == 3                            # в резерв, новая, откат
-    assert текст.rstrip().endswith('start "" "C:\\\\Pintel\\\\pintel-kiosk.exe"')
+    assert текст.rstrip().endswith('start "" "C:\\\\Pintel\\\\PintelDiagnostics.exe"')
     assert "\r\n" in текст                                         # .cmd читается только с CRLF
 
 
@@ -331,3 +331,58 @@ def test_two_programs_on_one_machine_do_not_fight_over_the_download(monkeypatch,
     with pytest.raises(Exception):
         updater.скачать("https://api.github.com/a/1", "", куда)
     assert glob.glob(куда + ".part*") == [], "после срыва черновик обязан исчезнуть"
+
+
+# ───────────── переименование: pintel-kiosk → PintelDiagnostics (владелец, 10.12.2026) ─────────────
+
+def _путь(п: str) -> str:
+    return str(п).replace("\\", "/")
+
+
+def test_a_point_started_under_the_old_name_hands_over_to_the_new_one():
+    """Прежняя сборка после подмены папки запускает pintel-kiosk.exe — имя зашито в её сценарии, —
+    и ярлыки на точках ведут на него же. В новой сборке это копия программы, и дело у неё одно:
+    передать работу PintelDiagnostics.exe рядом."""
+    есть = lambda п: _путь(п).endswith("/Pintel/PintelDiagnostics.exe")   # noqa: E731
+    assert _путь(updater.новое_имя_рядом("C:/Pintel/pintel-kiosk.exe", есть=есть)) == "C:/Pintel/PintelDiagnostics.exe"
+    assert updater.новое_имя_рядом("C:/Pintel/PINTEL-KIOSK.EXE", есть=есть), "регистр имени Windows не различает"
+    # под своим именем передавать нечего; как и когда новой программы рядом нет
+    assert updater.новое_имя_рядом("C:/Pintel/PintelDiagnostics.exe", есть=есть) == ""
+    assert updater.новое_имя_рядом("C:/Pintel/pintel-kiosk.exe", есть=lambda п: False) == ""
+
+
+def test_handover_runs_the_new_exe_with_the_same_arguments(monkeypatch):
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", "C:/Pintel/pintel-kiosk.exe")
+    monkeypatch.setattr(updater, "новое_имя_рядом", lambda exe, **_: "C:/Pintel/PintelDiagnostics.exe")
+    запуски = []
+
+    class Процесс:
+        def __init__(self, команда, **_):
+            запуски.append(команда)
+
+        def wait(self):
+            return 3
+
+    monkeypatch.setattr(updater.subprocess, "Popen", Процесс)
+    # касса: новая программа живёт дальше сама, а мы выходим сразу — иначе рядом висел бы
+    # процесс под прежним именем, и следующее обновление не смогло бы его подменить
+    assert updater.передать_новому_имени([]) == 0
+    assert запуски[-1] == ["C:/Pintel/PintelDiagnostics.exe"]
+    # служебный запуск: дождаться итога и вернуть его — код выхода читает сборка
+    assert updater.передать_новому_имени(["--selftest", "итог.txt"]) == 3
+    assert запуски[-1] == ["C:/Pintel/PintelDiagnostics.exe", "--selftest", "итог.txt"]
+
+
+def test_no_handover_from_sources_or_under_the_new_name(monkeypatch):
+    monkeypatch.setattr(sys, "frozen", False, raising=False)
+    monkeypatch.setattr(sys, "executable", "C:/Pintel/pintel-kiosk.exe")
+    assert updater.передать_новому_имени([]) is None, "из исходников — передавать нечего"
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", "C:/Pintel/PintelDiagnostics.exe")
+    assert updater.передать_новому_имени([]) is None, "уже под своим именем"
+
+
+def test_the_program_asks_the_release_for_its_new_archive():
+    assert updater.архив_этой_системы("что угодно") == "PintelDiagnostics_Windows_x64.zip"
+    assert updater.EXE == "PintelDiagnostics.exe" and updater.СТАРЫЙ_EXE == "pintel-kiosk.exe"

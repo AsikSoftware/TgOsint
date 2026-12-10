@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """Окно киоска: состояния «ожидание → проверка → результат», опрос кабеля,
-связь с сервером в фоне. Запуск: pintel-kiosk (настройки приходят с сервера)."""
+связь с сервером в фоне. Запуск: PintelDiagnostics (настройки приходят с сервера)."""
 import asyncio
 import os
 import sys
@@ -575,7 +575,7 @@ class KioskWindow(QMainWindow):
             установлена = updater.папка_программы(config.app_dir())   # на маке это весь .app
             updater.перенести_своё(установлена, новая)   # чужое рядом с exe не теряем
             exe = sys.executable if getattr(sys, "frozen", False) else os.path.join(
-                установлена, "pintel-kiosk.exe")
+                установлена, updater.EXE)
             return updater.применить(новая, установлена, exe, os.path.join(data_dir(), "update"))
 
         self._run(job, ok=self._обновление_готово, err=self._обновление_сорвалось)
@@ -793,7 +793,7 @@ class KioskWindow(QMainWindow):
         from . import updater
         установлена = updater.папка_программы(config.app_dir())
         exe = sys.executable if getattr(sys, "frozen", False) else os.path.join(
-            установлена, "pintel-kiosk.exe")
+            установлена, updater.EXE)
         try:
             updater.перезапустить(exe, установлена, os.path.join(data_dir(), "update"))
         except Exception as беда:                                # noqa: BLE001

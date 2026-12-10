@@ -41,14 +41,14 @@ def test_each_kind_of_point_asks_for_its_own_archive(monkeypatch):
     """Имя архива выбирает сама программа, а не настройка с сервера: настройка одна на все
     точки, а касса бывает windows-овая и маковская."""
     monkeypatch.setattr(sys, "platform", "win32")
-    assert updater.архив_этой_системы("что угодно") == "pintel-kiosk_Windows_x64.zip"
+    assert updater.архив_этой_системы("что угодно") == "PintelDiagnostics_Windows_x64.zip"
 
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setattr("platform.machine", lambda: "arm64")
-    assert updater.архив_этой_системы("pintel-kiosk_Windows_x64.zip") == "pintel-kiosk_macOS_arm64.zip"
+    assert updater.архив_этой_системы("PintelDiagnostics_Windows_x64.zip") == "PintelDiagnostics_macOS_arm64.zip"
     # старый мак на Intel своей сборки пока не имеет — он попросит её по имени и не найдёт
     monkeypatch.setattr("platform.machine", lambda: "x86_64")
-    assert updater.архив_этой_системы("") == "pintel-kiosk_macOS_x86_64.zip"
+    assert updater.архив_этой_системы("") == "PintelDiagnostics_macOS_x86_64.zip"
 
 
 def test_on_a_mac_the_whole_app_is_replaced(monkeypatch):
@@ -57,8 +57,8 @@ def test_on_a_mac_the_whole_app_is_replaced(monkeypatch):
     Подменить только внутреннюю папку значит оставить половину прошлой версии рядом с новой
     и сломать программу совсем."""
     monkeypatch.setattr(sys, "platform", "darwin")
-    внутри = "/Applications/pintel-kiosk.app/Contents/MacOS"
-    assert _как_путь(updater.папка_программы(внутри)) == "/Applications/pintel-kiosk.app"
+    внутри = "/Applications/PintelDiagnostics.app/Contents/MacOS"
+    assert _как_путь(updater.папка_программы(внутри)) == "/Applications/PintelDiagnostics.app"
     # .app нет вовсе (запущено из исходников) — подменять нечего, путь не выдумываем
     assert updater.папка_программы("/Users/kassa/pintel") == "/Users/kassa/pintel"
 
@@ -68,7 +68,10 @@ def test_on_a_mac_the_whole_app_is_replaced(monkeypatch):
 
 def test_the_mac_script_waits_for_the_program_and_can_roll_back():
     """Сценарий подмены для мака: ждёт закрытия по номеру процесса, уносит прежнюю версию
-    в запас, при осечке возвращает её и запускает программу обратно."""
+    в запас, при осечке возвращает её и запускает программу обратно.
+
+    Точка здесь ещё под прежним именем pintel-kiosk.app — так и выглядит переезд на новое имя:
+    подменяется то, что установлено, под тем именем, под которым оно установлено."""
     текст = updater.сценарий_мак("/tmp/update/новая/pintel-kiosk.app",
                                  "/Applications/pintel-kiosk.app", 4242)
     assert "kill -0 4242" in текст, "ждём не ту программу — по имени процесса ждать нельзя"
@@ -94,10 +97,10 @@ def test_the_mac_archive_is_unpacked_to_the_app(tmp_path, monkeypatch):
     monkeypatch.setattr(updater.subprocess, "check_call", _ditto_питоном)
     архив = tmp_path / "сборка.zip"
     with zipfile.ZipFile(архив, "w") as z:
-        z.writestr("pintel-kiosk.app/Contents/MacOS/pintel-kiosk", "программа")
-        z.writestr("pintel-kiosk.app/Contents/Info.plist", "<plist/>")
+        z.writestr("PintelDiagnostics.app/Contents/MacOS/PintelDiagnostics", "программа")
+        z.writestr("PintelDiagnostics.app/Contents/Info.plist", "<plist/>")
     путь = updater.распаковать(str(архив), str(tmp_path / "новая"))
-    assert путь.endswith("pintel-kiosk.app") and os.path.isdir(путь)
+    assert путь.endswith("PintelDiagnostics.app") and os.path.isdir(путь)
 
     пустой = tmp_path / "пустой.zip"
     with zipfile.ZipFile(пустой, "w") as z:
@@ -188,22 +191,22 @@ def test_unpacking_keeps_the_program_runnable(tmp_path, monkeypatch):
         pytest.skip("распаковка ditto проверяется на маке: на Windows её нет")
 
     # собираем .app как это делает сборка: ditto сохраняет права и ссылки
-    исходник = tmp_path / "pintel-kiosk.app" / "Contents" / "MacOS"
+    исходник = tmp_path / "PintelDiagnostics.app" / "Contents" / "MacOS"
     исходник.mkdir(parents=True)
-    программа = исходник / "pintel-kiosk"
+    программа = исходник / "PintelDiagnostics"
     программа.write_text("#!/bin/sh\necho я программа\n", encoding="utf-8")
     программа.chmod(0o755)
-    рамки = tmp_path / "pintel-kiosk.app" / "Contents" / "Frameworks" / "QtCore.framework"
+    рамки = tmp_path / "PintelDiagnostics.app" / "Contents" / "Frameworks" / "QtCore.framework"
     рамки.mkdir(parents=True)
     (рамки / "Versions").mkdir()
     (рамки / "QtCore").symlink_to("Versions/Current/QtCore")
 
     архив = tmp_path / "сборка.zip"
     subprocess.check_call(["/usr/bin/ditto", "-c", "-k", "--sequesterRsrc", "--keepParent",
-                           str(tmp_path / "pintel-kiosk.app"), str(архив)])
+                           str(tmp_path / "PintelDiagnostics.app"), str(архив)])
 
     путь = updater.распаковать(str(архив), str(tmp_path / "новая"))
-    снова = os.path.join(путь, "Contents", "MacOS", "pintel-kiosk")
+    снова = os.path.join(путь, "Contents", "MacOS", "PintelDiagnostics")
     assert os.access(снова, os.X_OK), "программа после распаковки не запускается"
     assert os.path.islink(os.path.join(путь, "Contents", "Frameworks", "QtCore.framework",
                                        "QtCore")), "ссылка внутри рамки Qt стала файлом"
@@ -221,5 +224,11 @@ def test_the_mac_script_rolls_back_when_the_new_program_cannot_run():
     на месте, и проверка «папка есть» пропустила бы мёртвую кассу."""
     текст = updater.сценарий_мак("/tmp/новая/pintel-kiosk.app",
                                  "/Applications/pintel-kiosk.app", 4242)
-    assert '[ ! -x "/Applications/pintel-kiosk.app/Contents/MacOS/pintel-kiosk" ]' in текст
+    # точка ещё под прежним именем, а программа внутри новой сборки зовётся по-новому: годится любая
+    assert ('[ ! -x "/Applications/pintel-kiosk.app/Contents/MacOS/pintel-kiosk" ] && '
+            '[ ! -x "/Applications/pintel-kiosk.app/Contents/MacOS/PintelDiagnostics" ]') in текст
     assert 'mv "/Applications/pintel-kiosk.app.bak" "/Applications/pintel-kiosk.app"' in текст
+    # точка уже под новым именем
+    текст = updater.сценарий_мак("/tmp/новая/PintelDiagnostics.app", "/Applications/PintelDiagnostics.app", 1)
+    assert '[ ! -x "/Applications/PintelDiagnostics.app/Contents/MacOS/PintelDiagnostics" ]' in текст
+    assert 'open "/Applications/PintelDiagnostics.app"' in текст

@@ -320,10 +320,10 @@ def test_the_elevated_entry_point(monkeypatch):
     вызовы = []
     monkeypatch.setattr(служба, "под_админом",
                         lambda пакет=None, перезапуск=False: вызовы.append((пакет, перезапуск)) or 0)
-    assert служба.точка_входа(["pintel-kiosk.exe"]) is None, "обычный запуск — не наш"
-    assert служба.точка_входа(["pintel-kiosk.exe", "--apple-setup"]) == 0
-    assert служба.точка_входа(["pintel-kiosk.exe", "--apple-setup", "C:/a b/x.msi"]) == 0
-    assert служба.точка_входа(["pintel-kiosk.exe", "--apple-setup", "--restart"]) == 0
+    assert служба.точка_входа(["PintelDiagnostics.exe"]) is None, "обычный запуск — не наш"
+    assert служба.точка_входа(["PintelDiagnostics.exe", "--apple-setup"]) == 0
+    assert служба.точка_входа(["PintelDiagnostics.exe", "--apple-setup", "C:/a b/x.msi"]) == 0
+    assert служба.точка_входа(["PintelDiagnostics.exe", "--apple-setup", "--restart"]) == 0
     assert вызовы == [(None, False), ("C:/a b/x.msi", False), (None, True)]
 
 
@@ -349,8 +349,8 @@ def test_the_button_restarts_a_service_that_answers_but_does_not_see_the_phone()
 def test_the_program_relaunches_itself(monkeypatch):
     """Собранный exe зовёт сам себя; из исходников — python с этим же модулем."""
     monkeypatch.setattr(служба.sys, "frozen", True, raising=False)
-    monkeypatch.setattr(служба.sys, "executable", "C:/Pintel/pintel-kiosk.exe")
-    assert служба.своя_команда(["--apple-setup"]) == ("C:/Pintel/pintel-kiosk.exe", ["--apple-setup"])
+    monkeypatch.setattr(служба.sys, "executable", "C:/Pintel/PintelDiagnostics.exe")
+    assert служба.своя_команда(["--apple-setup"]) == ("C:/Pintel/PintelDiagnostics.exe", ["--apple-setup"])
     monkeypatch.setattr(служба.sys, "frozen", False, raising=False)
     файл, параметры = служба.своя_команда(["--apple-setup", "x.msi"])
     assert параметры[:2] == ["-m", "pintel_core.devicelink.apple_service"] and параметры[-1] == "x.msi"

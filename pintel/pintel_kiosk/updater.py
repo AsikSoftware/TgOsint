@@ -41,6 +41,17 @@ log = logging.getLogger("pintel.update")
 API = "https://api.github.com"
 ТЕГ_ФАЙЛ = "build_info.json"          # кладёт сборка: из какого релиза собран этот exe
 
+# Имя программы, её exe и папки — PintelDiagnostics (владелец, 10.12.2026; до того технические
+# имена нарочно оставались «pintel-kiosk»). На точках живут сборки с прежними именами: их
+# сценарий подмены запускает `pintel-kiosk.exe`, ярлыки ведут на него же, в релизе они ищут
+# архив `pintel-kiosk_*.zip`, а касса на маке проверяет внутри программы
+# `Contents/MacOS/pintel-kiosk`. Поэтому сборка кладёт рядом копии под прежними именами, а
+# программа, запущенная старым именем, передаёт работу новому (`передать_новому_имени`).
+ИМЯ = "PintelDiagnostics"
+EXE = ИМЯ + ".exe"
+СТАРОЕ_ИМЯ = "pintel-kiosk"
+СТАРЫЙ_EXE = СТАРОЕ_ИМЯ + ".exe"
+
 
 def архив_этой_системы(из_настроек: str = "") -> str:
     """Имя архива в релизе для ЭТОЙ машины.
@@ -53,11 +64,11 @@ def архив_этой_системы(из_настроек: str = "") -> str:
     найдёт в релизе и честно напишет в журнал «в релизе нет нужного архива» — работать это
     не мешает, а появится нужда, добавим ещё одну работу сборки."""
     if sys.platform == "win32":
-        return "pintel-kiosk_Windows_x64.zip"
+        return f"{ИМЯ}_Windows_x64.zip"
     if sys.platform == "darwin":
         import platform
         машина = "arm64" if platform.machine() in ("arm64", "aarch64") else "x86_64"
-        return f"pintel-kiosk_macOS_{машина}.zip"
+        return f"{ИМЯ}_macOS_{машина}.zip"
     return из_настроек or ""
 
 
@@ -75,6 +86,38 @@ def папка_программы(рядом_с_exe: str) -> str:
             return часть
         часть = os.path.dirname(часть)
     return рядом_с_exe
+
+
+def новое_имя_рядом(exe: str, есть=os.path.isfile) -> str:
+    """Запущены под прежним именем, а рядом лежит программа под новым → путь к ней, иначе пусто.
+
+    Прежняя сборка после подмены папки запускает `pintel-kiosk.exe` — это имя зашито в её
+    сценарии, — и ярлыки на точках ведут на него же. В новой сборке это копия той же
+    программы, и дело у неё одно: передать работу `PintelDiagnostics.exe` и выйти, чтобы на
+    точке работала программа под своим именем."""
+    if os.path.basename(exe).lower() != СТАРЫЙ_EXE.lower():
+        return ""
+    новый = os.path.join(os.path.dirname(exe), EXE)
+    return новый if есть(новый) else ""
+
+
+def передать_новому_имени(аргументы=None):
+    """Программа запущена прежним именем — запустить её под новым. → код выхода, None — передавать
+    нечего, работаем сами.
+
+    Касса (без аргументов) живёт дальше сама, а мы выходим сразу: иначе рядом с ней висел бы
+    процесс `pintel-kiosk.exe`, и следующее обновление не смогло бы его подменить. Служебный
+    запуск (--selftest, --apple-setup) ждёт итога и возвращает его: его код выхода читают."""
+    if not getattr(sys, "frozen", False) or sys.platform != "win32":
+        return None
+    новый = новое_имя_рядом(sys.executable)
+    if not новый:
+        return None
+    аргументы = list(sys.argv[1:] if аргументы is None else аргументы)
+    процесс = subprocess.Popen([новый, *аргументы], close_fds=True, cwd=os.path.dirname(новый))
+    if not аргументы:
+        return 0
+    return процесс.wait()
 
 
 def свой_тег() -> str:
@@ -233,9 +276,9 @@ def распаковать(архив: str, куда: str) -> str:
                     return os.path.join(корень, имя)
         raise RuntimeError("в архиве нет программы для мака (.app)")
     for корень, _, файлы in os.walk(куда):
-        if any(f.lower() == "pintel-kiosk.exe" for f in файлы):
+        if any(f.lower() == EXE.lower() for f in файлы):
             return корень
-    raise RuntimeError("в архиве нет pintel-kiosk.exe")
+    raise RuntimeError(f"в архиве нет {EXE}")
 
 
 def перенести_своё(установлена: str, новая: str) -> list:
@@ -313,7 +356,10 @@ def сценарий_мак(новая: str, установлена: str, pid: i
     # в ней всегда маковский. На Windows-работе сборки join дал бы обратные косые — текст
     # сценария получился бы с ними, и проверка подмены внутри .app не сработала бы вовсе.
     внутри = "/".join([папка, "Contents", "MacOS",
-                       имя[:-len(".app")] if имя.endswith(".app") else "pintel-kiosk"])
+                       имя[:-len(".app")] if имя.endswith(".app") else ИМЯ])
+    # Программа на точке может лежать ещё под прежним именем pintel-kiosk.app, а запускаемый
+    # файл внутри новой сборки зовётся по-новому: годится любой из двух.
+    по_новому = "/".join([папка, "Contents", "MacOS", ИМЯ])
     return (
         "#!/bin/sh\n"
         "# Подмена программы Pintel: запущено самой кассой, закрывать не нужно\n"
@@ -323,7 +369,7 @@ def сценарий_мак(новая: str, установлена: str, pid: i
         f'mv "{установлена}" "{резерв}" 2>/dev/null\n'
         f'cp -R "{новая}" "{установлена}"\n'
         f'xattr -dr com.apple.quarantine "{установлена}" 2>/dev/null\n'
-        f'if [ ! -x "{внутри}" ]; then\n'
+        f'if [ ! -x "{внутри}" ] && [ ! -x "{по_новому}" ]; then\n'
         f'  rm -rf "{установлена}"\n'
         f'  mv "{резерв}" "{установлена}"\n'
         "fi\n"

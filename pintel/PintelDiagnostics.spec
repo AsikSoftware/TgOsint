@@ -1,5 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
-# Сборка киоска: python -m PyInstaller --clean --noconfirm pintel-kiosk.spec
+# Сборка программы точки: python -m PyInstaller --clean --noconfirm PintelDiagnostics.spec
+# Имя программы, exe и папки — PintelDiagnostics (владелец, 10.12.2026). Копии под прежним
+# именем pintel-kiosk для точек на старой сборке кладёт сборка (.github/workflows/build-doctor.yml).
 import glob
 import os
 import sys
@@ -93,16 +95,18 @@ else:
     _значок = 'pintel_kiosk/assets/icon.ico'
 
 pyz = PYZ(a.pure)
-exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name='pintel-kiosk', debug=False, bootloader_ignore_signals=False,
+exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name='PintelDiagnostics', debug=False, bootloader_ignore_signals=False,
           strip=False, upx=False, console=False, icon=_значок)
-coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name='pintel-kiosk')
+coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name='PintelDiagnostics')
 # На маке программа — это .app, иначе её не запустить двойным щелчком и не положить в Dock.
 # Обновление подменяет именно его целиком (pintel_kiosk/updater.папка_программы).
 if sys.platform == 'darwin':
-    app = BUNDLE(coll, name='pintel-kiosk.app', icon=_значок, bundle_identifier='kz.pintel.kiosk',
+    # bundle_identifier прежний: к нему привязаны разрешения мака (локальная сеть для теста на
+    # телефоне клиента); сменить его — мак спросит их заново на каждой точке.
+    app = BUNDLE(coll, name='PintelDiagnostics.app', icon=_значок, bundle_identifier='kz.pintel.kiosk',
                  info_plist={
-                     'CFBundleName': 'Pintel Касса',
-                     'CFBundleDisplayName': 'Pintel Касса',
+                     'CFBundleName': 'Pintel Diagnostics',
+                     'CFBundleDisplayName': 'Pintel Diagnostics',
                      'CFBundleShortVersionString': '2.0',
                      'NSHighResolutionCapable': True,
                      # Касса просит у сети только наш сервер и GitHub, но без этого мак

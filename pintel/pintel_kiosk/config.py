@@ -45,7 +45,7 @@ import sys
     "archive_snapshots": False,
     "update_repo": "AsikSoftware/TgOsint",
     "update_token": "",
-    "update_asset": "pintel-kiosk_Windows_x64.zip",
+    "update_asset": "PintelDiagnostics_Windows_x64.zip",
     # Как часто спрашивать GitHub про новую сборку, пока программа работает.
     # Раньше спрашивали только при запуске — и точка, которую не перезапускали
     # неделями, всё это время работала на старой сборке (владелец, 25.11.2026).

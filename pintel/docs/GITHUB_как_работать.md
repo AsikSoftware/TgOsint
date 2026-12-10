@@ -133,7 +133,7 @@ gh api repos/AsikSoftware/TgOsint/releases/latest \
   --jq '.tag_name+" | "+([.assets[].name]|join(", "))'
 ```
 
-Ожидаемый ответ: `doctor-NN | pintel-doctor_Windows_x64.zip, pintel-kiosk_Windows_x64.zip, pintel-server_Windows_x64.zip`
+Ожидаемый ответ: `doctor-NN | PintelDiagnostics_Windows_x64.zip, pintel-kiosk_Windows_x64.zip` (второй — тот же архив под прежним именем, для точек на старой сборке) ``
 
 Скачать архивы, чтобы отдать человеку:
 
@@ -148,12 +148,12 @@ ls -la
 ```
 
 Артефакт GitHub — это zip внутри zip, поэтому распаковываем один слой: внутри лежат
-готовые `pintel-kiosk_Windows_x64.zip` и `pintel-doctor_Windows_x64.zip`.
+готовый `PintelDiagnostics_Windows_x64.zip`.
 
 Проверить, что метка сборки попала внутрь киоска:
 
 ```bash
-unzip -p pintel-kiosk_Windows_x64.zip pintel-kiosk/build_info.json
+unzip -p PintelDiagnostics_Windows_x64.zip PintelDiagnostics/build_info.json
 # {"тег": "doctor-NN"}
 ```
 
@@ -203,7 +203,7 @@ gh api repos/AsikSoftware/TgOsint/actions/jobs/$jid/logs \
 
 **Job 2 — `build`** (Windows, ~6 мин), идёт только если первый прошёл:
 1. тесты ядра на архивных слепках — регрессия по эталонам;
-2. PyInstaller собирает `pintel-doctor`, `pintel-server`, `pintel-kiosk`;
+2. PyInstaller собирает `PintelDiagnostics` (до 10.12.2026 — `pintel-kiosk`);
 3. **дымовые тесты**: доктор запускается и печатает отчёт по архивному слепку; касса
    поднимается и отвечает на `/healthz`, `/login`, `/static/app.css`; у киоска
    проверяется, что exe вообще собрался;

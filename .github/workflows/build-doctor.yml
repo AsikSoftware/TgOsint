@@ -89,51 +89,64 @@ jobs:
           if-no-files-found: ignore
 
       - name: Сборка киоска
-        run: python -m PyInstaller --clean --noconfirm pintel-kiosk.spec
+        run: python -m PyInstaller --clean --noconfirm PintelDiagnostics.spec
 
       - name: Метка сборки
         # по ней программа понимает, что вышла новая версия, и предлагает обновиться
         # блочный скаляр: в строке есть «: », и в обычном виде YAML считает её парой ключ-значение
         run: |
-          python -c "import json, io; io.open('dist/pintel-kiosk/build_info.json', 'w', encoding='utf-8').write(json.dumps({'тег': 'doctor-${{ github.run_number }}'}, ensure_ascii=False))"
-          type dist\pintel-kiosk\build_info.json
+          python -c "import json, io; io.open('dist/PintelDiagnostics/build_info.json', 'w', encoding='utf-8').write(json.dumps({'тег': 'doctor-${{ github.run_number }}'}, ensure_ascii=False))"
+          type dist\PintelDiagnostics\build_info.json
 
       - name: Значок зашит в exe кассы
         # сверка побайтно: сборка без значка тоже зелёная, а на точке у программы заглушка
-        run: python tools/exe_icon.py dist\pintel-kiosk\pintel-kiosk.exe
+        run: python tools/exe_icon.py dist\PintelDiagnostics\PintelDiagnostics.exe
+
+      - name: Мост для точек на прежней сборке
+        # Прежняя сборка после подмены папки запускает pintel-kiosk.exe — это имя зашито в её
+        # сценарии, и ярлыки на точках ведут на него же. Поэтому рядом лежит копия программы под
+        # прежним именем: запущенная, она передаёт работу PintelDiagnostics.exe и выходит
+        # (pintel_kiosk/updater.передать_новому_имени). Убрать, когда все точки переедут.
+        run: Copy-Item dist\PintelDiagnostics\PintelDiagnostics.exe dist\PintelDiagnostics\pintel-kiosk.exe
 
       - name: Дымовой тест киоска (импорт без экрана)
         shell: pwsh
         run: |
           # Примера настроек в сборке больше нет: на точке ничего не заполняют, адрес зашит
           # в программу, токен вводят в ней самой, остальное приходит с сервера.
-          $size = (Get-ChildItem dist\pintel-kiosk -Recurse | Measure-Object -Property Length -Sum).Sum / 1MB
-          Write-Host ("pintel-kiosk: {0:N0} MB" -f $size)
-          if (-not (Test-Path dist\pintel-kiosk\pintel-kiosk.exe)) { throw "exe киоска не собрался" }
-          if (-not (Test-Path dist\pintel-kiosk\_internal\pintel_core\assets\diag.html)) { throw "в сборке нет страницы теста телефона" }
+          $size = (Get-ChildItem dist\PintelDiagnostics -Recurse | Measure-Object -Property Length -Sum).Sum / 1MB
+          Write-Host ("PintelDiagnostics: {0:N0} MB" -f $size)
+          if (-not (Test-Path dist\PintelDiagnostics\PintelDiagnostics.exe)) { throw "exe киоска не собрался" }
+          if (-not (Test-Path dist\PintelDiagnostics\_internal\pintel_core\assets\diag.html)) { throw "в сборке нет страницы теста телефона" }
           # Самопроверка готового exe: всё ли, чем читается телефон, загружается. Тесты гоняют
           # исходники, а не exe, — сборка doctor-85 ушла на точки без чтения panic full.
           $out = Join-Path $PWD "selftest.txt"
           Remove-Item $out -ErrorAction SilentlyContinue
-          $p = Start-Process -FilePath dist\pintel-kiosk\pintel-kiosk.exe -ArgumentList "--selftest", "`"$out`"" -PassThru -Wait
+          $p = Start-Process -FilePath dist\PintelDiagnostics\PintelDiagnostics.exe -ArgumentList "--selftest", "`"$out`"" -PassThru -Wait
           if (Test-Path $out) { Get-Content $out -Encoding UTF8 } else { Write-Host "файла с итогом самопроверки нет" }
           if ($p.ExitCode -ne 0 -or -not (Test-Path $out)) { throw "киоск не прошёл самопроверку: часть модулей связи с телефоном не загружается" }
           Remove-Item $out -ErrorAction SilentlyContinue
-          Compress-Archive -Path dist\pintel-kiosk -DestinationPath pintel-kiosk_Windows_x64.zip
+          # Мост: копия под прежним именем обязана передать работу новой программе и вернуть её итог
+          $p2 = Start-Process -FilePath dist\PintelDiagnostics\pintel-kiosk.exe -ArgumentList "--selftest", "`"$out`"" -PassThru -Wait
+          if ($p2.ExitCode -ne 0 -or -not (Test-Path $out)) { throw "копия pintel-kiosk.exe не передала работу PintelDiagnostics.exe" }
+          Remove-Item $out -ErrorAction SilentlyContinue
+          Compress-Archive -Path dist\PintelDiagnostics -DestinationPath PintelDiagnostics_Windows_x64.zip
+          # тот же архив под прежним именем: прежняя сборка ищет в релизе именно его
+          Copy-Item PintelDiagnostics_Windows_x64.zip pintel-kiosk_Windows_x64.zip
 
       - uses: actions/upload-artifact@v4
         with:
-          name: pintel-kiosk_Windows_x64
-          path: pintel/pintel-kiosk_Windows_x64.zip
+          name: PintelDiagnostics_Windows_x64
+          path: pintel/PintelDiagnostics_Windows_x64.zip
 
       - name: Релиз
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "doctor-${{ github.run_number }}" pintel-kiosk_Windows_x64.zip `
+          gh release create "doctor-${{ github.run_number }}" PintelDiagnostics_Windows_x64.zip pintel-kiosk_Windows_x64.zip `
             --target $env:GITHUB_SHA --title "Pintel Diagnostics — сборка #${{ github.run_number }}" `
-            --notes "Касса для точки. Windows: распаковать поверх папки программы и запустить; дальше касса обновляется сама, в первую свободную минуту. Токен точки и настройки лежат в %LOCALAPPDATA%\PintelKiosk. iTunes ставить не нужно: службу Apple программа ставит сама. Мак: архив pintel-kiosk_macOS_arm64.zip приедет в этот же релиз через несколько минут, установка — pintel/deploy/КАССА_НА_МАКЕ.md. Сервер кассы живёт на VPS и из сборок убран (владелец, 25.11.2026); консольный доктор тоже — он нужен только при разработке, запускается из исходников."
+            --notes "Программа точки PintelDiagnostics (до 10.12.2026 — pintel-kiosk: архив под прежним именем лежит здесь же, по нему точки на прежней сборке обновляются сами). Windows: распаковать папку PintelDiagnostics и запустить PintelDiagnostics.exe; дальше программа обновляется сама, в первую свободную минуту. Токен точки и настройки лежат в %LOCALAPPDATA%\PintelKiosk. iTunes ставить не нужно: службу Apple программа ставит сама. Мак: архив PintelDiagnostics_macOS_arm64.zip приедет в этот же релиз через несколько минут, установка — pintel/deploy/КАССА_НА_МАКЕ.md. Сервер кассы живёт на VPS и из сборок убран (владелец, 25.11.2026); консольный доктор тоже — он нужен только при разработке, запускается из исходников."
 
   # Касса для мака: точка на маке (владелец, 25.11.2026). Отдельная работа сборки, потому
   # что программу для мака может собрать только мак. Идёт ПОСЛЕ windows-сборки: релиз
@@ -160,24 +173,30 @@ jobs:
         # на Windows, вылезают именно тут.
         run: QT_QPA_PLATFORM=offscreen python -m pytest -q tests
       - name: Сборка кассы для мака
-        run: python -m PyInstaller --clean --noconfirm pintel-kiosk.spec
+        run: python -m PyInstaller --clean --noconfirm PintelDiagnostics.spec
       - name: Метка сборки
         # по ней программа понимает, что вышла новая версия. Лежит рядом с самой программой
         # внутри .app — там же её ищет updater.свой_тег
         run: |
-          python -c "import json, io; io.open('dist/pintel-kiosk.app/Contents/MacOS/build_info.json', 'w', encoding='utf-8').write(json.dumps({'тег': 'doctor-${{ github.run_number }}'}, ensure_ascii=False))"
-          cat dist/pintel-kiosk.app/Contents/MacOS/build_info.json
+          python -c "import json, io; io.open('dist/PintelDiagnostics.app/Contents/MacOS/build_info.json', 'w', encoding='utf-8').write(json.dumps({'тег': 'doctor-${{ github.run_number }}'}, ensure_ascii=False))"
+          cat dist/PintelDiagnostics.app/Contents/MacOS/build_info.json
+      - name: Мост для мака на прежней сборке
+        # Сценарий подмены прежней сборки проверяет, что внутри новой программы есть
+        # Contents/MacOS/pintel-kiosk, и без него откатывается на старую. Копия программы под
+        # этим именем — чтобы точка на маке переехала сама; запускает мак то, что названо в
+        # Info.plist, то есть PintelDiagnostics.
+        run: cp dist/PintelDiagnostics.app/Contents/MacOS/PintelDiagnostics dist/PintelDiagnostics.app/Contents/MacOS/pintel-kiosk
       - name: Дымовой тест собранной программы
         # Тесты гоняют исходники, а не собранную программу: сборка doctor-85 ушла на точки
         # без чтения panic full, и поймала это только самопроверка готового exe.
         run: |
-          ./dist/pintel-kiosk.app/Contents/MacOS/pintel-kiosk --selftest "$PWD/selftest.txt"
+          ./dist/PintelDiagnostics.app/Contents/MacOS/PintelDiagnostics --selftest "$PWD/selftest.txt"
           cat selftest.txt
-          test -f dist/pintel-kiosk.app/Contents/Frameworks/PySide6/Qt/plugins/platforms/libqcocoa.dylib \
+          test -f dist/PintelDiagnostics.app/Contents/Frameworks/PySide6/Qt/plugins/platforms/libqcocoa.dylib \
             || (echo "в сборке нет оконной части Qt для мака — программа не покажет экран" && exit 1)
-          test -f dist/pintel-kiosk.app/Contents/Resources/pintel_core/assets/diag.html \
+          test -f dist/PintelDiagnostics.app/Contents/Resources/pintel_core/assets/diag.html \
             || (echo "в сборке нет страницы теста телефона" && exit 1)
-          test -f dist/pintel-kiosk.app/Contents/Resources/pintel_kiosk/assets/fonts/Inter-Medium.ttf \
+          test -f dist/PintelDiagnostics.app/Contents/Resources/pintel_kiosk/assets/fonts/Inter-Medium.ttf \
             || (echo "в сборке нет шрифтов — экран кассы будет чужим" && exit 1)
           rm -f selftest.txt
       - name: Упаковать
@@ -185,13 +204,15 @@ jobs:
         # распакованная программа не запустится.
         run: |
           ARCH=$(uname -m)
-          ditto -c -k --sequesterRsrc --keepParent dist/pintel-kiosk.app "pintel-kiosk_macOS_${ARCH}.zip"
-          ls -lh "pintel-kiosk_macOS_${ARCH}.zip"
+          ditto -c -k --sequesterRsrc --keepParent dist/PintelDiagnostics.app "PintelDiagnostics_macOS_${ARCH}.zip"
+          # тот же архив под прежним именем: прежняя сборка ищет в релизе именно его
+          cp "PintelDiagnostics_macOS_${ARCH}.zip" "pintel-kiosk_macOS_${ARCH}.zip"
+          ls -lh PintelDiagnostics_macOS_*.zip pintel-kiosk_macOS_*.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: pintel-kiosk_macOS
-          path: pintel/pintel-kiosk_macOS_*.zip
+          name: PintelDiagnostics_macOS
+          path: pintel/PintelDiagnostics_macOS_*.zip
       - name: Положить в релиз
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "doctor-${{ github.run_number }}" pintel-kiosk_macOS_*.zip --clobber
+        run: gh release upload "doctor-${{ github.run_number }}" PintelDiagnostics_macOS_*.zip pintel-kiosk_macOS_*.zip --clobber

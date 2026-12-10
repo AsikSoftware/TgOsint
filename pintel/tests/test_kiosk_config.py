@@ -75,6 +75,30 @@ def test_build_workflow_stays_parseable():
     assert "Метка сборки" in шаги, "без метки программа не узнает о новой версии"
 
 
+def test_the_build_carries_a_bridge_for_points_on_the_old_name():
+    """Программа переименована в PintelDiagnostics (владелец, 10.12.2026), а на точках живут
+    сборки с прежним именем: они ищут в релизе `pintel-kiosk_*.zip`, в нём `pintel-kiosk.exe`,
+    а касса на маке — `Contents/MacOS/pintel-kiosk`. Без копий под прежними именами ни одна
+    точка на новую сборку не переедет, и заметят это не сразу."""
+    путь = os.path.join(КОРЕНЬ, "..", ".github", "workflows", "build-doctor.yml")
+    if not os.path.isfile(путь):
+        pytest.skip("рабочий процесс не в этом дереве")
+    текст = open(путь, encoding="utf-8").read()
+    assert "PintelDiagnostics.spec" in текст and "pintel-kiosk.spec" not in текст
+    # Windows: копия exe под прежним именем, самопроверка через неё, архив под обоими именами
+    assert "Copy-Item dist\\PintelDiagnostics\\PintelDiagnostics.exe dist\\PintelDiagnostics\\pintel-kiosk.exe" in текст
+    assert "dist\\PintelDiagnostics\\pintel-kiosk.exe -ArgumentList \"--selftest\"" in текст
+    assert "Copy-Item PintelDiagnostics_Windows_x64.zip pintel-kiosk_Windows_x64.zip" in текст
+    релиз = текст.split("gh release create")[1].splitlines()[0]
+    assert "PintelDiagnostics_Windows_x64.zip pintel-kiosk_Windows_x64.zip" in релиз
+    # мак: программа внутри .app и архив — под обоими именами
+    assert "Contents/MacOS/PintelDiagnostics dist/PintelDiagnostics.app/Contents/MacOS/pintel-kiosk" in текст
+    assert 'cp "PintelDiagnostics_macOS_${ARCH}.zip" "pintel-kiosk_macOS_${ARCH}.zip"' in текст
+    assert "PintelDiagnostics_macOS_*.zip pintel-kiosk_macOS_*.zip --clobber" in текст
+    # то, что программа просит у релиза, в релизе есть
+    assert config.УМОЛЧАНИЯ["update_asset"] == "PintelDiagnostics_Windows_x64.zip"
+
+
 @pytest.mark.parametrize("имя", ["config.example.toml", "server.example.toml"])
 def test_other_shipped_examples_parse(имя):
     import tomllib
@@ -85,7 +109,7 @@ def test_other_shipped_examples_parse(имя):
 def test_the_phone_test_ships_with_the_build():
     """Страница теста и мини-сервер должны попасть в exe: без страницы киоск покажет QR,
     по которому телефон клиента увидит «страница не найдена» посреди сделки."""
-    спека = open(os.path.join(КОРЕНЬ, "pintel-kiosk.spec"), encoding="utf-8").read()
+    спека = open(os.path.join(КОРЕНЬ, "PintelDiagnostics.spec"), encoding="utf-8").read()
     assert "pintel_kiosk.phoneweb" in спека and "pintel_core.phonetest" in спека
     # страница общая: её отдаёт и мини-сервер киоска, и наш сервер на домене
     assert "('pintel_core/assets', 'pintel_core/assets')" in спека, "страница лежит в assets ядра"

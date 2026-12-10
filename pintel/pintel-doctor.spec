@@ -28,7 +28,7 @@ _tun_datas += [(_wintun[0], os.path.relpath(os.path.dirname(_wintun[0]), os.path
 
 datas = collect_data_files('pymobiledevice3') + _pmd_datas + _cd_datas + _tun_datas + [('pintel_core/analysis/models.json', 'pintel_core/analysis')]
 
-# Метаданные пакетов — см. пояснение в pintel-kiosk.spec: без них модуль, который при
+# Метаданные пакетов — см. пояснение в PintelDiagnostics.spec: без них модуль, который при
 # загрузке спрашивает свою версию (pyimg4), в собранном exe не грузится.
 from PyInstaller.utils.hooks import copy_metadata
 try:

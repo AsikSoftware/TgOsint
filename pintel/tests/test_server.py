@@ -941,16 +941,18 @@ def test_the_kiosk_can_see_what_reached_the_bot(app, monkeypatch, tmp_path):
     assert без_колонки["известно"] is True and без_колонки["готово"] is True
 
 
-def test_the_next_evaluation_waits_until_the_last_one_is_closed(app, monkeypatch, tmp_path):
-    """Прошлая оценка сотрудника без исхода — касса следующую не начинает, и узнаёт она об
-    этом здесь (решение владельца 07.12.2026).
+def test_an_unfinished_previous_deal_does_not_stop_the_next_evaluation(app, monkeypatch, tmp_path):
+    """Прошлая оценка сотрудника без исхода — касса следующую НЕ держит (решение владельца
+    10.12.2026, отменяет остановку от 07.12).
 
-    Зачем так строго. Диагностика кончается исходом: телефон выкупили или сделку закрыли с
-    причиной. Брошенная на «Оценен» сделка не говорит, почему телефон не купили, и бонуса
-    за оценку сотруднику не даёт — за ноябрь так пропало 516 диагностик из 3493.
+    Почему сняли. За два дня остановка сработала 20 раз на 8 точках, и каждый раз сотрудник
+    снимал её за секунды первой попавшейся причиной в боте: сделка создана 21:34, следующий
+    клиент получил отказ в 21:37, в 21:38 касса уже шла дальше. Причины от этого выходили
+    «Клиент думает» и «Просто оценил» — не исход, а способ разблокировать кассу. Исход
+    сделки теперь собирает бот сам, бонус за оценку от закрытия не зависит.
 
-    Смотрим только ПОСЛЕДНЮЮ сделку этого сотрудника и только с кассы: старые брошенные
-    сделки и заведённые в боте руками запирать работу на точке не должны."""
+    Поле «незакрытая» в ответе остаётся: его читают старые сборки, и для них ответ «нет»
+    значит ровно то, что нужно, — работать дальше."""
     from sqlalchemy import create_engine, text as sqltext
     from pintel_server.services import ocenka_import, points as points_service
 
@@ -970,53 +972,16 @@ def test_the_next_evaluation_waits_until_the_last_one_is_closed(app, monkeypatch
         conn.execute(sqltext("CREATE TABLE devices (id INTEGER PRIMARY KEY, status_id INTEGER, "
                              "comment_close TEXT)"))
         conn.execute(sqltext("INSERT INTO kiosk_media (code, user_id, device_id) VALUES "
-                             "('OLD001', 5, 7311), ('NEW001', 5, NULL), ('OTHER1', 9, NULL)"))
+                             "('OLD001', 5, 7311), ('NEW001', 5, NULL)"))
         conn.execute(sqltext("INSERT INTO devices (id, status_id) VALUES (7311, 1)"))
     monkeypatch.setattr(ocenka_import, "_ocenka_engine", lambda: движок)
 
-    def спросить(код="NEW001"):
-        return k.get(f"/api/kiosk/media/{код}", headers=H).json()["незакрытая"]
-
-    assert спросить() == {"id": 7311, "без_причины": False,
-                         "статус": "оценена, но не выкуплена и не закрыта"}
-
-    def со_статусом(статус):
+    # прошлая сделка висит «Оценен», закрыта без причины, ждёт администратора — касса идёт дальше
+    for статус in (1, 5, 2, 4):
         with движок.begin() as conn:
             conn.execute(sqltext("UPDATE devices SET status_id = :s WHERE id = 7311"), {"s": статус})
-        return спросить()
-
-    # «Закрыт» без причины — тоже не исход: причину выбирает сотрудник, и ею же бот
-    # начисляет бонус за оценку. Кнопка на кассе ставит статус сразу, не дожидаясь её, —
-    # значит держать надо и здесь, иначе сотрудник остался бы без своих 100 ₸, а мы без
-    # ответа, почему телефон не купили.
-    assert со_статусом(5) == {"id": 7311, "без_причины": True,
-                              "статус": "закрыта на кассе, но причина не выбрана"}
-    with движок.begin() as conn:
-        conn.execute(sqltext("UPDATE devices SET comment_close = 'Клиент думает' WHERE id = 7311"))
-    # исход есть — касса работает дальше: закрыт с причиной, выкуплен, ждёт приемку
-    for закрытый in (5, 6, 3):
-        assert со_статусом(закрытый) is None, закрытый
-    # пустой статус — поломка данных, а не брошенная сделка: запирать точку из-за неё нельзя
-    assert со_статусом(None) is None
-    # исхода нет — держим, и говорим словами, чего именно сделке не хватает
-    assert со_статусом(2) == {"id": 7311, "без_причины": False,
-                              "статус": "ждёт оценку администратора"}
-    assert со_статусом(4) == {"id": 7311, "без_причины": False,
-                              "статус": "открыта на редактирование"}
-
-    # чужая сделка чужого сотрудника не держит
-    assert спросить("OTHER1") is None
-    # по своему коду сделка уже создана — вопрос снят, и лишнего запроса на каждый опрос нет
-    with движок.begin() as conn:
-        conn.execute(sqltext("UPDATE kiosk_media SET device_id = 7400 WHERE code = 'NEW001'"))
-        conn.execute(sqltext("INSERT INTO devices (id, status_id) VALUES (7400, 1)"))
-    assert спросить() is None
-
-    # базы Оценки не видно — это не «можно»: вопрос остаётся без ответа, и касса об этом знает
-    monkeypatch.setattr(ocenka_import, "_ocenka_engine",
-                        lambda: (_ for _ in ()).throw(RuntimeError("не настроено")))
-    слепо = k.get("/api/kiosk/media/NEW001", headers=H).json()
-    assert слепо["известно"] is False and "незакрытая" not in слепо
+        ответ = k.get("/api/kiosk/media/NEW001", headers=H).json()
+        assert ответ["известно"] is True and ответ["незакрытая"] is None, статус
 
 
 def test_the_deal_from_the_point_goes_to_the_bot_through_us(app, monkeypatch, tmp_path):

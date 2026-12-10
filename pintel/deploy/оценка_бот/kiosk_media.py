@@ -979,7 +979,7 @@ async def _обработать_посылку(bot: Bot, код: str) -> None:
             ранняя = kiosk_core.разобрать(строка["parcel"])
         except kiosk_core.ОшибкаПосылки:
             ранняя = None
-        if (ранняя is not None and not kiosk_core.закрывают(ранняя)
+        if (ранняя is not None and not kiosk_core.без_выкупа(ранняя)
                 and not await _прочие_беды(ранняя, строка)):
             await _попросить_медиа(bot, код, ранняя, строка)
             return

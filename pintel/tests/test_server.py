@@ -1628,3 +1628,24 @@ def test_a_dead_fallback_service_keeps_the_main_answer_and_names_itself(app, mon
     r = ответ.json()
     assert r["в_чёрном_списке"] is None and "запасная_служба" not in r
     assert "54" in r["ошибки_служб"] and r["модель"] and журнал == [61, 54]
+
+
+def test_the_history_record_carries_what_the_kiosk_needs_to_continue_a_deal():
+    """Сервер отдаёт кассе статус, возраст и «без медиа» каждой сделки Оценки: по ним касса
+    предлагает «Клиент вернулся по сделке № …». Возраст — по алматинским часам Оценки, а не
+    по часам точки."""
+    from datetime import datetime
+    from types import SimpleNamespace
+    from pintel_server.services import history as history_service
+    р = SimpleNamespace(id=7311, created=datetime(2026, 12, 8, 17, 30), точка="16/38 Pintel",
+                        model="iPhone 14 Pro", ddr=256, akb="", akb_exact=86,
+                        price_grade_auto=185000, price_grade_admin=None, price_buy=None,
+                        статус="Оценен", состояние="Не был в ремонте", вид="",
+                        status_id=1, без_видео=True)
+    запись = history_service.запись_сделки(р, сегодня=datetime(2026, 12, 10, 15, 0))
+    assert запись["сделка"] == 7311 and запись["когда"] == "08.12.2026" and запись["дней"] == 1
+    assert запись["status_id"] == 1 and запись["без_медиа"] is True
+    assert запись["автоцена"] == 185000 and запись["акб"] == "86%"
+    # строка старой базы без новых колонок — запись всё равно собирается
+    старая = SimpleNamespace(**{k: v for k, v in vars(р).items() if k not in ("status_id", "без_видео")})
+    assert history_service.запись_сделки(старая, сегодня=datetime(2026, 12, 10))["status_id"] is None

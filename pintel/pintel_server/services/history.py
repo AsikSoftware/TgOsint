@@ -33,6 +33,8 @@ import os
 import re
 import threading
 import time
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import select, text
 
@@ -151,7 +153,8 @@ def заявки(имеи) -> tuple[list, str]:
     select d.id, d.created, coalesce(s.shop_name, '') as точка, d.model, d.ddr,
            coalesce(d.akb, '') as akb, d.akb_exact, d.price_grade_auto, d.price_grade_admin,
            d.price_buy, coalesce(st.status_name, '') as статус,
-           coalesce(d.phone_status, '') as состояние, coalesce(d.trade_type, '') as вид
+           coalesce(d.phone_status, '') as состояние, coalesce(d.trade_type, '') as вид,
+           d.status_id, (coalesce(d.video_phone, '') = '') as без_видео
       from device_imeis i
       join devices d on d.id = i.device_id
       left join shops s on s.id = coalesce(d.shop_id_buy, d.shop_id_grade)
@@ -182,19 +185,36 @@ def сделки_оценки(имеи) -> tuple[list, str]:
         if р.id in видели:
             continue
         видели.add(р.id)
-        готово.append({
-            "сделка": р.id,
-            "когда": р.created.strftime("%d.%m.%Y") if р.created else "",
-            "точка": р.точка,
-            "модель": f"{р.model} {р.ddr} ГБ".strip(),
-            "акб": (f"{р.akb_exact}%" if р.akb_exact else р.akb),
-            "автоцена": р.price_grade_auto or р.price_grade_admin,
-            "выкуп": р.price_buy,
-            "статус": р.статус,
-            "состояние": р.состояние,
-            "вид": р.вид,
-        })
+        готово.append(запись_сделки(р))
     return готово[:ПРЕДЕЛ], ""
+
+
+def запись_сделки(р, сегодня=None) -> dict:
+    """Строка `devices` → запись истории для точки.
+
+    `status_id`, `дней` и `без_медиа` нужны кассе, чтобы предложить «Клиент вернулся по
+    сделке № …» (pintel_core.history.можно_продолжить): свежую сделку «Оценен» или «Закрыт»
+    по этому IMEI продолжают фото, видео и выкупом, а не заводят вторую. Возраст считаем
+    здесь: `created` у Оценки — алматинское время без пояса, а часы точки бывают любыми."""
+    создана = getattr(р, "created", None)
+    if сегодня is None:
+        сегодня = datetime.now(ZoneInfo("Asia/Almaty")).replace(tzinfo=None)
+    дней = max(0, (сегодня - создана).days) if создана else None
+    return {
+        "сделка": р.id,
+        "когда": создана.strftime("%d.%m.%Y") if создана else "",
+        "дней": дней,
+        "точка": р.точка,
+        "модель": f"{р.model} {р.ddr} ГБ".strip(),
+        "акб": (f"{р.akb_exact}%" if р.akb_exact else р.akb),
+        "автоцена": р.price_grade_auto or р.price_grade_admin,
+        "выкуп": р.price_buy,
+        "статус": р.статус,
+        "status_id": getattr(р, "status_id", None),
+        "без_медиа": bool(getattr(р, "без_видео", False)),
+        "состояние": р.состояние,
+        "вид": р.вид,
+    }
 
 
 # ---------------------------------------------------------------- наши проверки

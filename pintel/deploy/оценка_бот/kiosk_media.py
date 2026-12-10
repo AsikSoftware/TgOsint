@@ -613,9 +613,14 @@ async def _создать(bot: Bot, код: str, посылка: dict, стро�
     нет = проверка(посылка, строка)
     if нет:
         raise НеХватает(нет, строка)
-    сделка = await _вставить(посылка, строка, нажал=нажал)
-    # Бонус за оценку — сейчас, за сделанную диагностику, каким бы ни был исход.
-    await _бонус_за_оценку(bot, сделка, строка)
+    продолжаем = kiosk_core.продолжение(посылка)
+    if продолжаем:
+        # Клиент вернулся: фото и видео — в его прежнюю сделку, бонус за неё уже был.
+        сделка = await _продолжить(посылка, строка, продолжаем, нажал=нажал)
+    else:
+        сделка = await _вставить(посылка, строка, нажал=нажал)
+        # Бонус за оценку — сейчас, за сделанную диагностику, каким бы ни был исход.
+        await _бонус_за_оценку(bot, сделка, строка)
     try:
         if закрываем:
             куда = (await _закрыта_с_причиной(bot, строка, сделка) if сделка.get("причина_закрытия")
@@ -727,6 +732,11 @@ async def _спросить_причину(bot: Bot, медиа, сделка: d
 
 def _итог_словами(сделка: dict) -> str:
     цена = f" · {сделка['цена']:,} ₸".replace(",", " ") if сделка.get("цена") else " · без автоцены"
+    if сделка.get("продолжена"):
+        # клиент вернулся: та же сделка, к ней добавились фото и видео
+        что = ("открыта заново, фото и видео добавлены" if сделка.get("открыта_заново")
+               else "фото и видео добавлены")
+        return f"✅ Сделка № {сделка['id']} продолжена: {что}{цена}"
     return (f"✅ Сделка № {сделка['id']}{цена} · оценил {сделка['оценщик']}"
             + (f" · {сделка['точка']}" if сделка.get("точка") else ""))
 
@@ -1000,7 +1010,8 @@ async def _обработать_посылку(bot: Bot, код: str) -> None:
         log.exception("kiosk: сделка по коду %s не создалась", код)
         await _сказать_о_беде(код, f"{type(exc).__name__}: {exc}")
         return
-    log.warning("kiosk: сделка № %s создана по посылке %s (%s)", сделка["id"], код, куда)
+    log.warning("kiosk: сделка № %s %s по посылке %s (%s)", сделка["id"],
+                "продолжена" if сделка.get("продолжена") else "создана", код, куда)
     # Сотруднику — короткой строкой в тот же чат, откуда пришли фото и видео. Он только
     # что им пользовался, значит сообщение дойдёт наверняка; в рабочую группу слать
     # нечего — карточку с кнопкой больше никто не подтверждает.
@@ -1313,8 +1324,8 @@ async def принять_сумму(message: Message, ksum_code: str = "", ksum_
                                         "(автоцена %s)", ksum_code, сумма, цена)
 
 
-async def _вставить(посылка: dict, медиа, нажал=None) -> dict:
-    """Клиент, сделка и IMEI — одной транзакцией, ровно теми колонками, что пишет бот."""
+async def _клиент_id(посылка: dict) -> int:
+    """Клиент из посылки → `users.id`: найти по телефону или завести методом самой Оценки."""
     from database.database import AsyncOrm
     клиент = посылка.get("клиент") or {}
     телефон = str(клиент.get("телефон") or "").strip()[:13]
@@ -1333,6 +1344,78 @@ async def _вставить(посылка: dict, медиа, нажал=None) -
         client_id = await AsyncOrm.add_client(first_name=имя_клиента, phone=телефон)
         if client_id is None:
             raise kiosk_core.ОшибкаПосылки("не удалось создать клиента — проверьте номер")
+    return client_id
+
+
+async def _продолжить(посылка: dict, медиа, номер: int, нажал=None) -> dict:
+    """Клиент вернулся: фото и видео — в его прежнюю сделку № `номер`, новой не заводим.
+
+    Сделка должна быть по этому же IMEI и ещё ждать клиента: «Оценен», «Ожидает оценку»
+    или «Закрыт» (не сдал, в том числе закрытая ботом через неделю). Закрытую открываем
+    заново — статус по автоцене, причина закрытия снимается. Клиент с контактом заменяет
+    «без контакта». Бонус за оценку не трогаем: он был за ту диагностику. Выкупленная или
+    принятая сделка — это новый оборот аппарата, продолжать её нельзя: отказ словами, и
+    касса отправит как новую."""
+    имеи = [str(i) for i, _ in kiosk_core.имейки(посылка)]
+    async with async_session_factory() as session:
+        сделка = (await session.execute(text(
+            "SELECT d.id, d.status_id, d.user_client, d.user_grade, d.shop_id_grade, "
+            "d.price_grade_auto, d.model, d.ddr, u.first_name, u.last_name, u.lang "
+            "FROM devices d LEFT JOIN users u ON u.id = d.user_grade WHERE d.id = :i"),
+            {"i": номер})).mappings().first()
+        совпало = (await session.execute(text(
+            "SELECT count(*) FROM device_imeis WHERE device_id = :i AND imei = ANY(:imeis)"),
+            {"i": номер, "imeis": имеи})).scalar() if сделка is not None else 0
+    if сделка is None:
+        raise kiosk_core.ОшибкаПосылки(f"сделка № {номер} не найдена — отправьте как новую")
+    if not совпало:
+        raise kiosk_core.ОшибкаПосылки(
+            f"IMEI телефона не совпадает со сделкой № {номер} — отправьте как новую")
+    if сделка["status_id"] not in kiosk_core.ПРОДОЛЖАЕМЫЕ_СТАТУСЫ:
+        raise kiosk_core.ОшибкаПосылки(
+            f"сделка № {номер} уже выкуплена или в приёмке — это новая оценка, отправьте как новую")
+
+    телефон = str((посылка.get("клиент") or {}).get("телефон") or "").strip()
+    client_id = await _клиент_id(посылка) if телефон else сделка["user_client"]
+    фото = [x for x in str(медиа["photos"] or "").split("||") if x]
+    заново = сделка["status_id"] == kiosk_core.СТАТУС_ЗАКРЫТ
+    статус = ((kiosk_core.СТАТУС_АВТО if сделка["price_grade_auto"] else kiosk_core.СТАТУС_АДМИН)
+              if заново else сделка["status_id"])
+    async with async_session_factory() as session:
+        await session.execute(text(
+            "UPDATE devices SET photo_phone = :p, video_phone = :v, user_client = :c, "
+            "status_id = :s, comment_close = CASE WHEN :z THEN NULL ELSE comment_close END "
+            "WHERE id = :i"),
+            {"p": ("||".join(фото) or None), "v": str(медиа["video"] or "")[:200],
+             "c": client_id, "s": статус, "z": заново, "i": номер})
+        await session.execute(text(
+            "UPDATE kiosk_media SET done = true, device_id = :d WHERE code = :c"),
+            {"d": номер, "c": посылка["код"]})
+        await session.commit()
+    # Бот больше не спрашивает «клиент вернулся?» — он вернулся, и это видно по сделке.
+    try:
+        async with async_session_factory() as session:
+            await session.execute(text(
+                "INSERT INTO deal_followups (device_id, answer, answered_at) "
+                "VALUES (:d, 'kiosk', now()) "
+                "ON CONFLICT (device_id) DO UPDATE SET answer = 'kiosk', answered_at = now()"),
+                {"d": номер})
+            await session.commit()
+    except Exception as exc:                                     # noqa: BLE001
+        logging.getLogger(__name__).warning(
+            "kiosk: сделка № %s продолжена, но отметку «вернулся» не записать: %s", номер, exc)
+    имя = " ".join(x for x in (сделка.get("first_name"), сделка.get("last_name")) if x)
+    return {"id": int(номер), "статус": статус, "цена": сделка["price_grade_auto"],
+            "оценщик": имя or _имя(нажал), "точка": await _имя_точки(сделка["shop_id_grade"]),
+            "оценщик_id": сделка["user_grade"], "причина_закрытия": None,
+            "lang": сделка.get("lang") or "ru", "модель": сделка.get("model"),
+            "память": сделка.get("ddr"), "причина": None, "продолжена": True,
+            "открыта_заново": заново}
+
+
+async def _вставить(посылка: dict, медиа, нажал=None) -> dict:
+    """Клиент, сделка и IMEI — одной транзакцией, ровно теми колонками, что пишет бот."""
+    client_id = await _клиент_id(посылка)
 
     # оценщик — тот, кто снимал видео; если строку завели без него, пусть будет нажавший
     оценщик_id = медиа["user_id"] or (нажал.id if нажал else None)

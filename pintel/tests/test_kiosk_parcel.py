@@ -1401,3 +1401,129 @@ def test_a_failed_reminder_does_not_break_the_binding(бот_модуль, monke
     asyncio.run(бот_модуль._напомнить_о_незакрытой(
         чат, types.SimpleNamespace(id=5, lang="ru"), "ABCD12"))
     assert чат.письма == []
+
+
+# ---------------------------------------------------------------- клиент вернулся
+
+СТАРАЯ_СДЕЛКА = {"id": 7311, "status_id": 1, "user_client": 42, "user_grade": 5, "shop_id_grade": 14,
+                 "price_grade_auto": 185000, "model": "iPhone 14 Pro", "ddr": 256,
+                 "first_name": "Асылбек", "last_name": "Н.", "lang": "ru"}
+
+
+def _продолжение(бот_модуль, monkeypatch, *, сделка=СТАРАЯ_СДЕЛКА, имеи_совпали=1, клиент_есть=42,
+                 добавить_клиента=None):
+    """База для продолжения: старая сделка, её IMEI, клиент по телефону. → журнал запросов."""
+    журнал = []
+
+    async def не_заводим(first_name, phone):
+        pytest.fail("клиент найден по телефону — заводить второго незачем")
+
+    monkeypatch.setitem(sys.modules, "database.database", types.SimpleNamespace(
+        AsyncOrm=types.SimpleNamespace(add_client=добавить_клиента or не_заводим)))
+
+    def ответы(текст, параметры):
+        if текст.startswith("SELECT d.id, d.status_id"):
+            return dict(сделка) if сделка else None
+        if "count(*) FROM device_imeis" in текст:
+            return имеи_совпали
+        if texт_клиента(текст):
+            return клиент_есть
+        if texт_точки(текст):
+            return "16/38 Pintel"
+        return None
+
+    monkeypatch.setattr(бот_модуль, "async_session_factory", lambda: Сессия(журнал, ответы))
+    return журнал
+
+
+def texт_клиента(текст):
+    return texт_есть(текст, "SELECT id FROM users WHERE phone")
+
+
+def texт_точки(текст):
+    return texт_есть(текст, "SELECT shop_name FROM shops")
+
+
+def texт_есть(текст, кусок):
+    return кусок in текст
+
+
+def test_a_returning_client_gets_his_old_deal_continued_not_a_second_one(бот_модуль, monkeypatch):
+    """Касса прислала «продолжить: 7311» — фото и видео ложатся в ту сделку, новой нет,
+    бонус второй раз не платится, бот больше не спрашивает «вернулся?», а карточка с
+    «Выкуп» уходит дальше тем же путём, что у новой сделки (план 10.12.2026, п. 3.4)."""
+    журнал = _продолжение(бот_модуль, monkeypatch)
+    позвали = []
+
+    async def позвать_дальше(bot, медиа, сделка):
+        позвали.append(сделка)
+        return "карточка у оценщика в личке"
+
+    async def магазины():
+        return [{"id": 14, "shop_name": "16/38 Pintel"}]
+
+    monkeypatch.setattr(бот_модуль, "_магазины", магазины)
+    monkeypatch.setattr(бот_модуль, "_позвать_дальше", позвать_дальше)
+    monkeypatch.setattr(бот_модуль, "_вставить",
+                        lambda *a, **k: pytest.fail("вернувшемуся клиенту вторую сделку не заводят"))
+    monkeypatch.setattr(бот_модуль, "_бонус_за_оценку",
+                        lambda *a, **k: pytest.fail("бонус за ту диагностику уже был"))
+    посылка = _полная(бот_модуль, продолжить=7311, imei=["356789012345678"],
+                      клиент={"имя": "Арман", "телефон": "+77051234567"})
+    сделка, куда = asyncio.run(бот_модуль._создать(ФейкБот(), "ABCD12", посылка, dict(СТРОКА)))
+
+    assert сделка["id"] == 7311 and сделка["продолжена"] is True and not сделка["открыта_заново"]
+    assert сделка["статус"] == 1 and сделка["цена"] == 185000 and сделка["оценщик"] == "Асылбек Н."
+    assert куда == "карточка у оценщика в личке" and позвали == [сделка]
+    обновление = next(п for т, п in журнал if т.startswith("UPDATE devices SET photo_phone"))
+    assert обновление == {"p": "f1||f2||f3||f4", "v": "v1", "c": 42, "s": 1, "z": False, "i": 7311}
+    assert any(т.startswith("UPDATE kiosk_media SET done = true, device_id = :d") and п["d"] == 7311
+               for т, п in журнал)
+    assert any("INSERT INTO deal_followups" in т and p["d"] == 7311 for т, p in журнал)
+    assert "продолжена: фото и видео добавлены · 185 000 ₸" in бот_модуль._итог_словами(сделка)
+
+
+def test_a_closed_deal_is_reopened_when_the_client_comes_back(бот_модуль, monkeypatch):
+    """«Не сдал» или закрытая ботом через неделю — клиент всё же пришёл: сделка открывается
+    заново, статус по автоцене, причина закрытия снимается; клиент без контакта заменяется
+    настоящим, а без телефона в посылке — остаётся прежний."""
+    создан = []
+
+    async def add_client(first_name, phone):
+        создан.append((first_name, phone))
+        return 77
+
+    журнал = _продолжение(бот_модуль, monkeypatch,
+                          сделка=dict(СТАРАЯ_СДЕЛКА, status_id=5, user_client=1, price_grade_auto=None),
+                          клиент_есть=None, добавить_клиента=add_client)
+    посылка = _полная(бот_модуль, продолжить=7311, imei=["356789012345678"],
+                      клиент={"имя": "Арман", "телефон": "+77051234567"})
+    сделка = asyncio.run(бот_модуль._продолжить(посылка, dict(СТРОКА), 7311))
+    assert сделка["открыта_заново"] is True and сделка["статус"] == 2, "без автоцены — к администратору"
+    обновление = next(п for т, п in журнал if т.startswith("UPDATE devices SET photo_phone"))
+    assert обновление["z"] is True and обновление["c"] == 77 and создан == [("Арман", "+77051234567")]
+    assert "открыта заново" in бот_модуль._итог_словами(сделка)
+
+    журнал = _продолжение(бот_модуль, monkeypatch, сделка=dict(СТАРАЯ_СДЕЛКА, status_id=5))
+    посылка = _полная(бот_модуль, продолжить=7311, imei=["356789012345678"], клиент={"имя": "", "телефон": ""})
+    сделка = asyncio.run(бот_модуль._продолжить(посылка, dict(СТРОКА), 7311))
+    assert сделка["статус"] == 1, "автоцена есть — снова «Оценен»"
+    обновление = next(п for т, п in журнал if т.startswith("UPDATE devices SET photo_phone"))
+    assert обновление["c"] == 42, "телефона в посылке нет — клиент прежний"
+
+
+@pytest.mark.parametrize("сделка,имеи,слова", [
+    (None, 1, "не найдена"),
+    (СТАРАЯ_СДЕЛКА, 0, "IMEI телефона не совпадает"),
+    (dict(СТАРАЯ_СДЕЛКА, status_id=6), 1, "уже выкуплена"),
+    (dict(СТАРАЯ_СДЕЛКА, status_id=3), 1, "уже выкуплена"),
+])
+def test_a_deal_that_cannot_be_continued_is_refused_in_words(бот_модуль, monkeypatch, сделка, имеи, слова):
+    """Чужая, выкупленная или принятая сделка — не продолжение. Отказ словами, в них же
+    сказано, что делать: отправить как новую."""
+    журнал = _продолжение(бот_модуль, monkeypatch, сделка=сделка, имеи_совпали=имеи)
+    посылка = _полная(бот_модуль, продолжить=7311, imei=["356789012345678"])
+    with pytest.raises(бот_модуль.kiosk_core.ОшибкаПосылки) as e:
+        asyncio.run(бот_модуль._продолжить(посылка, dict(СТРОКА), 7311))
+    assert слова in str(e.value) and "отправьте как новую" in str(e.value)
+    assert not any(т.startswith("UPDATE") for т, _ in журнал), "ничего не меняли"

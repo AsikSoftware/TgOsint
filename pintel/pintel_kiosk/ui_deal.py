@@ -69,6 +69,7 @@ QFrame#окно_истории { background: %(м_окно)s; border: 1px solid 
 QFrame#запись { background: %(м_карточка)s; border: 1px solid %(м_карточка_край)s;
     border-radius: 18px; }
 QFrame#беда_истории { background: %(warnbg)s; border: none; border-radius: 14px; }
+QFrame#вернулся { background: %(tint)s; border: 1px solid %(tint_border)s; border-radius: 14px; }
 QFrame#окно_истории QScrollBar:vertical { background: %(screen)s; width: 12px; border-radius: 6px;
     margin: 0; }
 QFrame#окно_истории QScrollBar::handle:vertical { background: %(ring)s; border-radius: 6px;
@@ -545,6 +546,9 @@ class ПанельИстории(QFrame):
 ПОЛОСА_ПРОКРУТКИ = 12 + 14            # сама полоса и зазор между ней и записями
 ЗАГОЛОВОК_ИСТОРИИ = "Мы уже знаем этот телефон"
 ЗАКРЫТЬ_ИСТОРИЮ = "Понятно, продолжить"
+# Когда окно предлагает «Клиент вернулся по сделке № …», вторая кнопка обязана быть
+# противоположностью, а не «продолжить»: иначе два «продолжить» рядом.
+ЭТО_НОВАЯ_ОЦЕНКА = "Нет, это новая оценка"
 # Окно появляется само — в ту секунду, когда сотрудник может что-то нажимать посреди экрана.
 # Нажатие, начатое до окна, закрыть его не должно: первые полсекунды кнопка молчит.
 ПАУЗА_ЗАКРЫТИЯ_С = 0.6
@@ -640,11 +644,13 @@ class ОкноИстории(QWidget):
     """
 
     закрыли = Signal()
+    продолжить = Signal(int)            # клиент вернулся: номер сделки, в которую продолжаем
 
     def __init__(self, parent):
         super().__init__(parent)
         self.setFocusPolicy(Qt.StrongFocus)
         self._проявлено, self._открыто_в, self._фокус_был = 1.0, 0.0, None
+        self.продолжаемая = None
         self._появление = QVariantAnimation(self)
         self._появление.setStartValue(0.0)
         self._появление.setEndValue(1.0)
@@ -689,6 +695,25 @@ class ОкноИстории(QWidget):
         self.беда_отступ.setFixedHeight(14)
         сл.addWidget(self.беда_отступ)
         сл.addWidget(self.беда_рамка)
+        # Клиент вернулся: свежая сделка этого IMEI ждёт его («подумает», «не сдал»,
+        # «ожидает оценку»). Продолжаем её — фото, видео и выкуп в неё, а не вторая сделка.
+        self.вернулся_рамка = QFrame()
+        self.вернулся_рамка.setObjectName("вернулся")
+        вр = QHBoxLayout(self.вернулся_рамка)
+        вр.setContentsMargins(18, 14, 18, 14)
+        вр.setSpacing(20)
+        self.вернулся_текст = label("", wrap=True, font_=font(FONT_TEXT, 17, W.Medium), color=C["body"])
+        вр.addWidget(self.вернулся_текст, 1)
+        self.b_вернулся = _кнопка("", "primary")
+        self.b_вернулся.setFocusPolicy(Qt.NoFocus)
+        self.b_вернулся.clicked.connect(self._нажали_вернулся)
+        вр.addWidget(self.b_вернулся)
+        self.вернулся_отступ = QWidget()
+        self.вернулся_отступ.setFixedHeight(14)
+        сл.addWidget(self.вернулся_отступ)
+        сл.addWidget(self.вернулся_рамка)
+        self.вернулся_рамка.hide()
+        self.вернулся_отступ.hide()
         сл.addSpacing(24)
         низ = QHBoxLayout()
         низ.setSpacing(24)
@@ -738,6 +763,17 @@ class ОкноИстории(QWidget):
         self.беда.setText(("Часть истории не спросилась: " + беда) if беда else "")
         self.беда_рамка.setVisible(bool(беда))
         self.беда_отступ.setVisible(bool(беда))
+        # Продолжить можно одну сделку — самую свежую из тех, что ждут клиента
+        self.продолжаемая = (история_мод.можно_продолжить(данные) or [None])[0]
+        if self.продолжаемая:
+            кнопка, пояснение = история_мод.продолжение_словами(self.продолжаемая)
+            self.b_вернулся.setText(кнопка)
+            self.вернулся_текст.setText(пояснение)
+            self.b_закрыть.setText(ЭТО_НОВАЯ_ОЦЕНКА)
+        else:
+            self.b_закрыть.setText(ЗАКРЫТЬ_ИСТОРИЮ)
+        self.вернулся_рамка.setVisible(bool(self.продолжаемая))
+        self.вернулся_отступ.setVisible(bool(self.продолжаемая))
         self.прокрутка.verticalScrollBar().setValue(0)
         if not self.isHidden():
             self.разложить()
@@ -817,6 +853,14 @@ class ОкноИстории(QWidget):
             return
         self.закрыть()
 
+    def _нажали_вернулся(self):
+        """Клиент вернулся: окно закрыто как прочитанное, а сделка продолжает старую."""
+        if time.monotonic() - self._открыто_в < ПАУЗА_ЗАКРЫТИЯ_С or not self.продолжаемая:
+            return
+        номер = int(self.продолжаемая["сделка"])
+        self.закрыть()
+        self.продолжить.emit(номер)
+
     def закрыть(self):
         """Сотрудник прочитал и закрыл."""
         if self.убрать():
@@ -864,6 +908,7 @@ class WorkScreen(Screen):
 
     отправить = Signal(dict)
     исход = Signal(dict)                # «подумает» / «не сдаёт»: данные сделки + решение клиента
+    продолжить_сделку = Signal(dict)    # клиент вернулся: сделка из истории, которую продолжаем
     печать = Signal()
     заново = Signal()
     пропустить_apple = Signal()
@@ -920,6 +965,10 @@ class WorkScreen(Screen):
         self.история_окно = ОкноИстории(self)
         self.история_окно.hide()
         self.история_окно.закрыли.connect(self._историю_прочли)
+        self.история_окно.продолжить.connect(self._продолжаем)
+        # Клиент вернулся: запись сделки из истории, в которую едут фото, видео и выкуп.
+        # None — обычная сделка.
+        self.продолжаем = None
         # Модель и память — крупно, это и есть «какой телефон». iOS и IMEI нужны для сверки,
         # а не для чтения с двух метров, поэтому они мелкой строкой ниже.
         self.аппарат_подробно = label("", font_=font(FONT_TEXT, 16, W.Medium), color=C["muted"])
@@ -1489,6 +1538,8 @@ class WorkScreen(Screen):
         self.b_печать.setEnabled(False)
         self._занято, self._исход_откуда = False, СТР_ЦЕНА
         self.без_выкупа, self.концовка = False, ""
+        self.продолжаем = None
+        self.вопрос.setText(ВОПРОС)
         self.готово_заголовок.setText("Сделка отправлена")
         self.сумма_блок.hide()
         self.сумма_клиента.clear()
@@ -1555,6 +1606,20 @@ class WorkScreen(Screen):
 
     def _историю_прочли(self):
         self.история_прочитана = tuple(история_мод.словами(self.история)["строки"])
+
+    def _продолжаем(self, номер):
+        """«Клиент вернулся по сделке № …» в окне истории: дальше — только «Сдаёт телефон»,
+        и посылка понесёт номер старой сделки."""
+        сделка = next((о for о in история_мод.можно_продолжить(self.история)
+                       if int(о.get("сделка") or 0) == int(номер)), None)
+        if сделка is None or self.отправлено:
+            return
+        self.продолжаем = dict(сделка)
+        self.вопрос.setText(f"Клиент вернулся по сделке № {номер}")
+        self.ошибка.setText("")
+        self._нарисовать_низ()
+        self._проверить()
+        self.продолжить_сделку.emit(dict(сделка))
 
     def история_переключить(self):
         """Нажали по плашке: список развернулся. Нажали снова — угол опять пустой."""
@@ -2474,7 +2539,9 @@ class WorkScreen(Screen):
         деньгами = (f"\nСумма: {деньги(сумма)}" if сумма
                     else f"\nАвтооценка: {деньги(цена)}" if цена else "")
         # у сделки без выкупа концовка («Закрыто: …», «Ждём клиента…») остаётся на экране
-        self.итог_текст.setText(f"Сделка № {номер} создана" + деньгами
+        начало = (f"Сделка № {номер} продолжена: фото и видео добавлены" if self.продолжаем
+                  else f"Сделка № {номер} создана")
+        self.итог_текст.setText(начало + деньгами
                                 + (("\n" + self.концовка) if self.концовка else ""))
         self.правая.setCurrentIndex(СТР_ГОТОВО)
         self._шаги_обновить()
@@ -2511,6 +2578,8 @@ class WorkScreen(Screen):
         """Автоцену считает бот Оценки по своему прайсу (google_price) — здесь она только
         пересказана. Сумму клиенту сотрудник называет в боте, касса её показывает."""
         return {"имя": self.имя.text().strip(), "телефон": нормальный_телефон(self.телефон.text()),
+                # клиент вернулся: номер его прежней сделки — бот дополнит её, а не создаст вторую
+                "продолжить": (self.продолжаем or {}).get("сделка"),
                 "коробка": self.коробка.isChecked(), "шнур": self.шнур.isChecked(),
                 "sim": "Стандарт" if self.лоток.isChecked() else "E-sim",   # есть лоток / нет
                 "цвет": self.цвет_выбран,                # только когда выбирал сотрудник
@@ -2674,11 +2743,14 @@ class WorkScreen(Screen):
         if not hasattr(self, "b_подумает"):
             return
         читан, ушла = bool(self.готово), bool(self.отправлено)
-        self.b_отмена.setVisible(not читан or ушла)
+        продолжаем = bool(getattr(self, "продолжаем", None))
+        # у продолжения ответ один — «Сдаёт телефон», остальное у старой сделки уже есть;
+        # передумал — «Отменить», старая сделка так и останется ждать его
+        self.b_отмена.setVisible(not читан or ушла or продолжаем)
         можно = читан and not ушла and not getattr(self, "_занято", False)
         self.вопрос.setVisible(можно)
         for b in (self.b_не_сдаёт, self.b_подумает):
-            b.setVisible(not ушла)
+            b.setVisible(not ушла and not продолжаем)
             b.setEnabled(можно)
         # сделка без выкупа ушла — «Сдаёт телефон» ей уже ни к чему, даже серая
         self.b_отправить.setVisible(not (ушла and getattr(self, "без_выкупа", False)))

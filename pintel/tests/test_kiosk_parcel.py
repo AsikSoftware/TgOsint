@@ -53,6 +53,9 @@ def _фальшивый_aiogram(monkeypatch):
         def startup(self, *a, **k):
             return lambda f: f
 
+        def include_router(self, *a, **k):   # kiosk_media включает роутер kiosk_followup
+            pass
+
     aiogram = types.ModuleType("aiogram")
     aiogram.Bot, aiogram.Router, aiogram.F = type("Bot", (), {}), Router, пусто
     for имя, модуль in {
@@ -994,14 +997,187 @@ def test_a_closed_deal_is_not_parked_waiting_for_the_media(бот_модуль, 
     assert not any("Пришлите" in т for _, т in бот.письма)
 
 
+def _бонус_подменный(бот_модуль, monkeypatch):
+    """Бонус за оценку при создании — отдельная функция; здесь только помним, кому звали."""
+    начислено = []
+
+    async def бонус(bot, сделка, строка):
+        начислено.append(сделка["id"])
+        return True
+
+    monkeypatch.setattr(бот_модуль, "_бонус_за_оценку", бонус)
+    return начислено
+
+
+def _бот_оценки(monkeypatch):
+    """Подменные модули самого бота, которые зовёт концовка сделки: карточка, кнопки, канал."""
+    канал = []
+
+    async def create_tex(device_id, lang="ru", **k):
+        return f"<b>Сделка № {device_id}</b>"
+
+    async def send_channel_video_with_photos(bot, channel_id, device_id, lang):
+        канал.append((channel_id, device_id))
+
+    utils_мод, внутри = types.ModuleType("utils"), types.ModuleType("utils.utils")
+    внутри.create_tex, внутри.send_channel_video_with_photos = create_tex, send_channel_video_with_photos
+    utils_мод.utils = внутри
+    config = types.ModuleType("config")
+    config.ACTIVE_CHANNEL_ID = -100500
+    keyboards_мод, кнопки = types.ModuleType("keyboards"), types.ModuleType("keyboards.keyboards")
+    кнопки.user_vikup_kb = lambda lang, device_id: f"выкуп/закрыть {lang}/{device_id}"
+    кнопки.cause = lambda lang, device_id: pytest.fail("список причин здесь не нужен")
+    keyboards_мод.keyboards = кнопки
+    for имя, модуль in (("utils", utils_мод), ("utils.utils", внутри), ("config", config),
+                        ("keyboards", keyboards_мод), ("keyboards.keyboards", кнопки)):
+        monkeypatch.setitem(sys.modules, имя, модуль)
+    return канал
+
+
+def _строка_без_медиа():
+    return {"code": "ABCD12", "chat_id": 777, "user_id": 5, "shop_id": 14,
+            "device_id": None, "photos": None, "video": None, "checks": None}
+
+
+def _создание(бот_модуль, monkeypatch, сделка):
+    """Общее для концовок: точка, вставка с готовым ответом, администратора не зовут."""
+    async def магазины():
+        return [{"id": 14, "shop_name": "16/38 Pintel"}]
+
+    async def вставить(посылка, строка, нажал=None):
+        return dict(сделка)
+
+    monkeypatch.setattr(бот_модуль, "_магазины", магазины)
+    monkeypatch.setattr(бот_модуль, "_вставить", вставить)
+    monkeypatch.setattr(бот_модуль, "_позвать_дальше",
+                        lambda *a, **k: pytest.fail("сделку без выкупа администратору не несут"))
+
+
+def test_a_reason_named_at_the_kiosk_closes_the_deal_without_a_question(бот_модуль, monkeypatch):
+    """Касса назвала причину сама («не сошлись в цене», сумма клиента) — сделка рождается
+    закрытой с ней, и спрашивать сотрудника нечего. Ему — одной строкой, в канал —
+    карточкой, как при закрытии кнопкой в боте. Бонус за оценку — при создании."""
+    канал = _бот_оценки(monkeypatch)
+    бонусы = _бонус_подменный(бот_модуль, monkeypatch)
+    _создание(бот_модуль, monkeypatch, {
+        "id": 7311, "статус": бот_модуль.kiosk_core.СТАТУС_ЗАКРЫТ, "цена": None, "оценщик": "Асылбек",
+        "точка": "16/38", "lang": "ru", "оценщик_id": 5,
+        "причина_закрытия": "Не сошлись в цене, клиент хотел 150 000 ₸"})
+    бот = БотСКнопками()
+    посылка = _полная(бот_модуль, исход={"решение": "не_сдаёт", "причина": "price", "цена_клиента": 150000},
+                      клиент={"имя": "", "телефон": ""})       # уходящий контакта не оставляет
+    сделка, куда = asyncio.run(бот_модуль._создать(бот, "ABCD12", посылка, _строка_без_медиа()))
+
+    assert сделка["id"] == 7311 and куда == "закрыта: Не сошлись в цене, клиент хотел 150 000 ₸"
+    assert бот.письма == [(777, "Сделка № 7311 закрыта: Не сошлись в цене, клиент хотел 150 000 ₸.")]
+    assert бот.клавиатуры == [None]                     # никаких кнопок причин
+    assert бонусы == [7311] and канал == [(-100500, 7311)]
+
+
+def test_a_thinking_client_keeps_the_deal_and_frees_the_kiosk(бот_модуль, monkeypatch):
+    """«Подумает» — сделка сохраняется без видео и фото, касса свободна сразу. Сотруднику —
+    карточка с «Выкуп»/«Закрыть» текстом (медиа у сделки нет) и слова, что бот напомнит сам.
+    Автоцены нет — как раньше, к администратору: цену назначит он."""
+    _бот_оценки(monkeypatch)
+    бонусы = _бонус_подменный(бот_модуль, monkeypatch)
+    ядро = бот_модуль.kiosk_core
+    _создание(бот_модуль, monkeypatch, {
+        "id": 7311, "статус": ядро.СТАТУС_АВТО, "цена": 185000, "оценщик": "Асылбек",
+        "точка": "16/38", "lang": "kz", "оценщик_id": 5, "причина_закрытия": None})
+    бот = БотСКнопками()
+    посылка = _полная(бот_модуль, исход={"решение": "подумает"})
+    сделка, куда = asyncio.run(бот_модуль._создать(бот, "ABCD12", посылка, _строка_без_медиа()))
+
+    assert куда == "ждём клиента, карточка у сотрудника" and бонусы == [7311]
+    (чат1, слова), (чат2, карточка) = бот.письма
+    assert чат1 == чат2 == 777
+    assert slova_ok(слова)
+    assert карточка == "<b>Сделка № 7311</b>" and бот.клавиатуры == [None, "выкуп/закрыть kz/7311"]
+
+    # автоцены нет — сделку должен оценить человек: обычный путь к администратору
+    позвали = []
+
+    async def дальше(bot, строка, сделка):
+        позвали.append(сделка["id"])
+        return "ждёт оценки"
+
+    async def вставить(посылка, строка, нажал=None):
+        return {"id": 7312, "статус": ядро.СТАТУС_АДМИН, "цена": None, "оценщик": "Асылбек",
+                "точка": "16/38", "lang": "ru", "оценщик_id": 5, "причина_закрытия": None}
+
+    monkeypatch.setattr(бот_модуль, "_позвать_дальше", дальше)
+    monkeypatch.setattr(бот_модуль, "_вставить", вставить)
+    сделка, куда = asyncio.run(бот_модуль._создать(БотСКнопками(), "ABCD12", посылка, _строка_без_медиа()))
+    assert куда == "ждёт оценки" and позвали == [7312]
+
+
+def slova_ok(слова: str) -> bool:
+    return слова.startswith("⏳ Клиент думает") and "7311" in слова and "касса свободна" in слова \
+        and "Завтра спрошу сам" in слова
+
+
+def test_a_thinking_client_must_leave_a_contact(бот_модуль, monkeypatch):
+    """Тому, кто подумает, напоминают и звонят — без имени и телефона сделку не сохраняем,
+    и касса видит, чего не хватает."""
+    _бот_оценки(monkeypatch)
+    _бонус_подменный(бот_модуль, monkeypatch)
+    _создание(бот_модуль, monkeypatch, {"id": 7311, "статус": 1, "оценщик_id": 5})
+    посылка = _полная(бот_модуль, исход={"решение": "подумает"}, клиент={"имя": "Арман", "телефон": ""})
+    with pytest.raises(бот_модуль.НеХватает) as беда:
+        asyncio.run(бот_модуль._создать(БотСКнопками(), "ABCD12", посылка, _строка_без_медиа()))
+    assert "клиент" in str(беда.value)
+
+
+def test_the_grade_bonus_is_paid_when_the_deal_is_created(бот_модуль, monkeypatch):
+    """100 ₸ за оценку — оценщику, в момент создания сделки, каким бы ни был исход. Один
+    раз: второй заход ничего не начисляет и ничего не пишет. Нет оценщика — некому.
+    База упала — сделка от этого не страдает."""
+    начисления = []
+
+    class AsyncOrm:
+        @staticmethod
+        async def get_bonus_price(bonus_price_id):
+            assert bonus_price_id == 1
+            return types.SimpleNamespace(id=1, price=100, name="Оценка")
+
+        @staticmethod
+        async def add_bonus(user_id, device_id, bonus_price, summ):
+            if (user_id, device_id) in [(x[0], x[1]) for x in начисления]:
+                return False
+            начисления.append((user_id, device_id, summ))
+            return True
+
+    database_database = types.ModuleType("database.database")
+    database_database.AsyncOrm = AsyncOrm
+    monkeypatch.setitem(sys.modules, "database.database", database_database)
+    бот = ФейкБот()
+    сделка, строка = {"id": 7311, "оценщик_id": 5}, {"chat_id": 777}
+
+    assert asyncio.run(бот_модуль._бонус_за_оценку(бот, сделка, строка)) is True
+    assert начисления == [(5, 7311, 100)]
+    assert бот.письма == [(777, "Вам начислен бонус\nв размере 100 тг\nза оценку телефона")]
+    assert asyncio.run(бот_модуль._бонус_за_оценку(бот, сделка, строка)) is False
+    assert len(начисления) == 1 and len(бот.письма) == 1
+    assert asyncio.run(бот_модуль._бонус_за_оценку(бот, {"id": 7312}, строка)) is False
+
+    class Сломанная(AsyncOrm):
+        @staticmethod
+        async def get_bonus_price(bonus_price_id):
+            raise RuntimeError("база отвалилась")
+
+    database_database.AsyncOrm = Сломанная
+    assert asyncio.run(бот_модуль._бонус_за_оценку(бот, {"id": 7313, "оценщик_id": 5}, строка)) is False
+
+
 def test_closing_asks_the_employee_for_the_reason_and_calls_no_admin(бот_модуль, monkeypatch):
-    """Причину выбирает сотрудник в боте, своими кнопками — теми же, что при закрытии
-    сделки из бота. Своего списка причин здесь нет нарочно: нажатие обрабатывает сам бот —
-    он пишет причину, ставит «Закрыт» и начисляет бонус за оценку. Повтори это здесь — и
-    бонус считался бы в двух местах.
+    """Старая сборка закрывает без причины — причину выбирает сотрудник в боте, своими
+    кнопками, теми же, что при закрытии сделки из бота. Своего списка причин здесь нет
+    нарочно: нажатие обрабатывает сам бот. Бонус за оценку к этому моменту уже начислен —
+    при создании сделки, а не нажатием причины.
 
     Администратора не зовём: оценивать закрытую сделку некому и незачем."""
     звали = _причины(monkeypatch)
+    бонусы = _бонус_подменный(бот_модуль, monkeypatch)
 
     async def магазины():
         return [{"id": 14, "shop_name": "16/38 Pintel"}]
@@ -1027,9 +1203,10 @@ def test_closing_asks_the_employee_for_the_reason_and_calls_no_admin(бот_мо
 
     assert сделка["id"] == 7311 and "причину" in куда
     чат, текст = бот.письма[0]
-    assert чат == 777 and "7311" in текст and "За что закрываем" in текст
-    assert "Бонус за оценку" in текст                    # сотруднику видно, за что ему платят
+    assert чат == 777 and "7311" in текст and "Почему клиент не сдал телефон" in текст
+    assert "бонус" not in текст.lower()                 # бонус уже начислен, торговать им нечем
     assert звали == [("kz", 7311)] and бот.клавиатуры == ["кнопки причин kz/7311"]
+    assert бонусы == [7311]
 
 
 def test_a_closed_deal_gets_the_closed_status_right_away(бот_модуль, monkeypatch):
@@ -1166,8 +1343,9 @@ def test_the_employee_gets_the_hanging_deal_card_right_from_the_qr(бот_мод
     asyncio.run(бот_модуль._напомнить_о_незакрытой(чат, сотрудник, "ABCD12"))
 
     предупреждение, карточка = чат.письма
-    assert "7311" in предупреждение[0] and "не закрыта" in предупреждение[0]
-    assert "бонус за оценку" in предупреждение[0].lower()     # сотруднику видно, зачем это
+    assert "7311" in предупреждение[0] and "без исхода" in предупреждение[0]
+    # касса из-за неё не встаёт, и это подсказка, а не требование
+    assert "не начнёт" not in предупреждение[0] and "напомню сам" in предупреждение[0]
     assert карточка[0] == "<b>Сделка № 7311</b>"
     assert карточка[1] == "карточка kz/7311/1" and звали == [("kz", 7311, 1)]
 
@@ -1184,8 +1362,8 @@ def test_a_deal_closed_at_the_kiosk_without_a_reason_is_asked_for_it_again(бо�
     списком причин.
 
     Карточкой здесь не отделаться: у закрытой сделки кнопки «Закрыть» в карточке нет вовсе
-    (reopened_deal_kb скрывает её при статусе 5), и сотрудник остался бы без своих 100 ₸ —
-    бонус за оценку начисляет именно нажатие причины."""
+    (reopened_deal_kb скрывает её при статусе 5), а без причины неизвестно, почему телефон
+    не купили."""
     звали = _причины(monkeypatch)
     _последняя(бот_модуль, monkeypatch, {"id": 7311, "status_id": 5, "comment_close": ""})
     чат = Письма()
@@ -1193,7 +1371,7 @@ def test_a_deal_closed_at_the_kiosk_without_a_reason_is_asked_for_it_again(бо�
         чат, types.SimpleNamespace(id=5, lang="ru"), "ABCD12"))
 
     (текст, кнопки), = чат.письма
-    assert "7311" in текст and "За что закрываем" in текст and "Бонус за оценку" in текст
+    assert "7311" in текст and "Почему клиент не сдал телефон" in текст
     assert кнопки == "кнопки причин ru/7311" and звали == [("ru", 7311)]
     # тот же текст, что и сразу после закрытия на кассе: сотрудник видит знакомый вопрос
     assert текст == бот_модуль.СПРОСИТЬ_ПРИЧИНУ.format(номер=7311)

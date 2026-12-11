@@ -1,7 +1,10 @@
 package kz.pintel.check
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.net.Uri
+import android.provider.MediaStore
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
@@ -12,6 +15,7 @@ import android.view.KeyEvent
 import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -33,10 +37,17 @@ import java.io.File
  *
  * Касса может открыть новый адрес («Другой код») — автотесты заново не гоняем, пока
  * прошлый прогон свежий (singleTask + onNewIntent).
+ *
+ * Запасной путь: если автотесты не отработали, страница идёт старыми семью шагами, и шаг
+ * «камера» открывает штатную камеру через `<input capture>`. Встроенный браузер сам этого не
+ * умеет (11.12.2026 на пробе обе камеры «не снимают»), поэтому камеру запускаем мы
+ * (`onShowFileChooser` → ACTION_IMAGE_CAPTURE → `ShotProvider`).
  */
 class MainActivity : Activity() {
     private var web: WebView? = null
     private var progress: TextView? = null
+    private var shotCallback: ValueCallback<Array<Uri>>? = null
+    private var shotUri: Uri? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -127,11 +138,52 @@ class MainActivity : Activity() {
             override fun onPermissionRequest(request: PermissionRequest) {
                 request.grant(request.resources)
             }
+
+            override fun onShowFileChooser(webView: WebView?, filePathCallback: ValueCallback<Array<Uri>>?,
+                                           fileChooserParams: FileChooserParams?): Boolean {
+                if (filePathCallback == null) return false
+                return openCamera(filePathCallback)
+            }
         }
         w.webViewClient = WebViewClient()
         w.addJavascriptInterface(Native(), "PintelNative")
         setContentView(w)
         w.loadUrl(url)
+    }
+
+    /** Штатная камера пишет снимок в наш кэш; результат вернём странице в onActivityResult. */
+    private fun openCamera(callback: ValueCallback<Array<Uri>>): Boolean {
+        shotCallback?.onReceiveValue(null)
+        shotCallback = null
+        val uri = ShotProvider.fresh(this)
+        val i = Intent(MediaStore.ACTION_IMAGE_CAPTURE)
+        i.putExtra(MediaStore.EXTRA_OUTPUT, uri)
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        if (cameraFacing == "user") {
+            // просьба открыть фронтальную: Samsung и Google её понимают, остальные — как получится
+            i.putExtra("android.intent.extras.CAMERA_FACING", 1)
+            i.putExtra("android.intent.extras.LENS_FACING_FRONT", 1)
+            i.putExtra("android.intent.extra.USE_FRONT_CAMERA", true)
+        }
+        return try {
+            startActivityForResult(i, REQ_SHOT)
+            shotCallback = callback
+            shotUri = uri
+            true
+        } catch (e: ActivityNotFoundException) {
+            Log.w(TAG, "camera app not found: $e")
+            false
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQ_SHOT) return
+        val cb = shotCallback ?: return
+        shotCallback = null
+        val uri = shotUri
+        val ok = resultCode == RESULT_OK && uri != null && ShotProvider.size(this, uri) > 0
+        cb.onReceiveValue(if (ok && uri != null) arrayOf(uri) else null)
     }
 
     /** Кнопки громкости — страница их не видит, пересылаем ей; громкость при этом не меняем. */
@@ -154,14 +206,18 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         web?.destroy()
+        ShotProvider.clear(this)
         super.onDestroy()
     }
 
     companion object {
         const val TAG = "PintelCheck"
         const val FRESH_MS = 10 * 60 * 1000L
+        const val REQ_SHOT = 41
         @Volatile var autotestsJson: String = ""
         @Volatile var autotestsAt: Long = 0L
+        /** Какой камерой снимать на шаге «камера» страницы: "environment" (сзади) или "user" (спереди). */
+        @Volatile var cameraFacing: String = "environment"
     }
 }
 
@@ -200,6 +256,12 @@ class Native {
     /** Что телефон проверил сам (`PintelNative.autotests()`): {"results": {ключ: ok|fail|skip}, "notes": {...}}. */
     @JavascriptInterface
     fun autotests(): String = MainActivity.autotestsJson
+
+    /** Страница перед шагом «камера» говорит, какой камерой снимать (`PintelNative.camera("user"|"environment")`). */
+    @JavascriptInterface
+    fun camera(facing: String?) {
+        MainActivity.cameraFacing = if (facing == "user") "user" else "environment"
+    }
 
     /** Samsung: номер One UI (SEM_PLATFORM_INT, 90000 = 9.0); у других марок поля нет. */
     private fun oneUi(): Int? = try {

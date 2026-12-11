@@ -1041,3 +1041,22 @@ def test_what_the_phone_checked_itself_counts_like_the_test_in_hand(ядро):
     assert "Сам телефон: 25 из 25 в порядке" in ядро.тест_словами(п2)
     # посылка без автотестов (iPhone, старая касса) — как раньше
     assert ядро.автотесты_разобрать(тест(ядро)) == {} and ядро.автотесты_словами(тест(ядро)) == ""
+
+
+def test_an_android_deal_opens_without_battery_health_and_panic_full(ядро):
+    """Android: батарею по кабелю не читаем (решение владельца 11.12.2026), Panic full — понятие
+    Apple. На пробе 11.12.2026 бот из-за них не открыл ни одной сделки по Android. Для iPhone
+    оба требования остаются."""
+    андроид = посылка(платформа="android")
+    андроид["сделка"].update({"model": "Samsung Galaxy S23 Ultra", "code_name": "SM-S918B",
+                              "akb": None, "akb_exact": None, "panic_full": None})
+    assert ядро.проверить(андроид, строка(ядро)) == []
+    айфон = посылка()
+    айфон["сделка"].update({"akb_exact": None, "panic_full": None})
+    нет = " ".join(ядро.проверить(айфон, строка(ядро)))
+    assert "здоровье батареи" in нет and "Panic full" in нет
+    # остальное с Android спрашивается как со всех: цвет, статус, модель
+    без_цвета = посылка(платформа="android")
+    без_цвета["сделка"].update({"akb_exact": None, "panic_full": None, "color": None, "phone_status": None})
+    нет = " ".join(ядро.проверить(без_цвета, строка(ядро)))
+    assert "цвет" in нет and "статус телефона" in нет and "батареи" not in нет

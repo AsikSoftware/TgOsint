@@ -285,6 +285,8 @@ def test_the_page_inside_our_android_app_runs_four_steps_and_sends_the_autotests
     for строка in ("тело.speaker=", "тело.mic=", "тело.camera_back=", "тело.camera_front="):
         assert строка in страница, строка
     assert "delete тело.buttons" in страница                 # кнопки — тоже «сам телефон», отдельным ключом не едут
+    # запасной путь (автотесты не отработали): шаг «камера» просит приложение открыть нужную камеру
+    assert "PintelNative.camera(c.режим)" in страница
     # имена автотестов на странице — те же, что показывает касса
     for ключ, имя, _ in phonetest.АВТОТЕСТЫ:
         assert f'{ключ}:"{имя}"' in страница, ключ

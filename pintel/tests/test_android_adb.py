@@ -248,6 +248,23 @@ def test_google_accounts_are_counted_without_reading_names():
             "    Account {name=x, type=com.samsung.android.mobileservice}\n")
     assert a.аккаунты_google(Окружение(ответы={"dumpsys account": dump}), "adb", "x") == 2
     assert a.аккаунты_google(Окружение(ответы={"dumpsys account": "User UserInfo{0}:\n  Accounts: 0\n"}), "adb", "x") == 0
+    # тот же аккаунт повторяется ниже — в видимости по приложениям и в описаниях служб входа;
+    # на пробе 11.12.2026 один аккаунт так насчитался «24». Считаем только список «Accounts:»
+    samsung = ("User UserInfo{0:Owner:c13}:\n  Accounts: 1\n    Account {name=someone@gmail.com, type=com.google}\n"
+               "\n  Account visibility:\n    Account {name=someone@gmail.com, type=com.google}\n"
+               "      com.android.vending: 1\n      com.google.android.gms: 1\n"
+               "  RegisteredServicesCache: android.accounts.AccountAuthenticator\n"
+               "    ServiceInfo: AuthenticatorDescription {type=com.google}, ComponentInfo{com.google.android.gms/x}\n"
+               "    Account {name=someone@gmail.com, type=com.google} visible to com.android.chrome\n"
+               "User UserInfo{10:Work:30}:\n  Accounts: 1\n    Account {name=work@corp.kz, type=com.google}\n")
+    assert a.аккаунты_google(Окружение(ответы={"dumpsys account": samsung}), "adb", "x") == 2
+    # ни одного аккаунта Google, но служба входа Google описана — это не аккаунт
+    чисто = ("User UserInfo{0:Owner:c13}:\n  Accounts: 1\n    Account {name=x, type=com.osp.app.signin}\n"
+             "  RegisteredServicesCache:\n    ServiceInfo: AuthenticatorDescription {type=com.google}\n")
+    assert a.аккаунты_google(Окружение(ответы={"dumpsys account": чисто}), "adb", "x") == 0
+    # выдача без заголовка «Accounts:» (чужая прошивка) — считаем разные аккаунты
+    без = "Account {name=a@gmail.com, type=com.google}\nAccount {name=a@gmail.com, type=com.google}\n"
+    assert a.аккаунты_google(Окружение(ответы={"dumpsys account": без}), "adb", "x") == 1
     assert a.аккаунты_google(Окружение(ответы={"dumpsys account": "java.lang.SecurityException: denied"}), "adb", "x") is None
     assert a.аккаунты_google(Окружение(), "adb", "x") is None
 

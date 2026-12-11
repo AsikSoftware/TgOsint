@@ -331,7 +331,26 @@ def аккаунты_google(окр, adb, серийник):
     вывод = shell(окр, adb, серийник, "dumpsys account")
     if not вывод or "Exception" in вывод.splitlines()[0]:
         return None
-    return len(re.findall(r"type=com\.google\b", вывод))
+    # Считаем строки `Account {…, type=com.google}` только под заголовком «Accounts: N» (у
+    # каждого пользователя свой). Дальше по выдаче тот же аккаунт повторяется в разделах
+    # видимости и в описаниях аутентификаторов — так один аккаунт выходил «24» (11.12.2026).
+    n, в_списке, отступ = 0, False, 0
+    for строка in вывод.splitlines():
+        м = re.match(r"^(\s*)Accounts: \d+", строка)
+        if м:
+            в_списке, отступ = True, len(м.group(1))
+            continue
+        if not в_списке:
+            continue
+        if not строка.strip() or len(строка) - len(строка.lstrip()) <= отступ:
+            в_списке = False
+            continue
+        if re.match(r"Account \{.*\btype=com\.google\}", строка.strip()):
+            n += 1
+    if n == 0 and "Accounts:" not in вывод:
+        # выдача без заголовка (чужая прошивка): считаем разные аккаунты, имена не храним
+        return len(set(re.findall(r"Account \{name=([^,}]+), type=com\.google\}", вывод)))
+    return n
 
 
 def управление(окр, adb, серийник):

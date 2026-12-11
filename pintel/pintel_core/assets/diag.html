@@ -694,7 +694,13 @@ function камПуск(){
   var b=document.getElementById("camBtn");
   b.style.display=""; b.textContent="📷 Снять";
 }
-function камСнять(){ document.getElementById("camFile").click(); }
+function камСнять(){
+  /* внутри приложения штатную камеру открывает само приложение (onShowFileChooser);
+     скажем ему, какой камерой снимать — атрибут capture оно не видит */
+  var c=КАМЕРЫ[ТЕСТЫ[шаг].к];
+  if(window.PintelNative&&PintelNative.camera){try{PintelNative.camera(c.режим)}catch(e){}}
+  document.getElementById("camFile").click();
+}
 /* Камера не открылась или снимок не делается — это ответ «проблема», а не пропуск:
    записываем его только после подтверждения, как на сенсоре и мультитаче. */
 function камНеСнимает(){

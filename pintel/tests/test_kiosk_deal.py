@@ -3522,6 +3522,51 @@ def test_android_test_page_opens_on_the_phone_by_cable_when_the_link_arrives(о�
     assert any("adb_enabled 0" in в for в in окр.вызовы) and окно._android_связь is None
 
 
+class _АндроидСАккаунтом(_AndroidОкружение):
+    """Тот же S23, но с одним аккаунтом Google, который в выдаче повторяется трижды."""
+    def запустить(self, команда, ждать=30):
+        if "shell" in команда and команда[-1].startswith("dumpsys account"):
+            return 0, ("User UserInfo{0:Owner:c13}:\n  Accounts: 1\n    Account {name=someone@gmail.com, type=com.google}\n"
+                       "\n  Account visibility:\n    Account {name=someone@gmail.com, type=com.google}\n"
+                       "  RegisteredServicesCache:\n    ServiceInfo: AuthenticatorDescription {type=com.google}\n")
+        return super().запустить(команда, ждать)
+
+
+def test_the_state_line_is_logged_once_and_counts_the_google_account_honestly(окно, monkeypatch):
+    """Проба 11.12.2026: один аккаунт Google читался как «24», а строка состояния писалась в
+    журнал при каждой отметке руками — по 9–10 раз за сделку. Теперь: аккаунт один, строка
+    одна, пока состояние не сменилось."""
+    from pintel_core.external import ocenka
+    строки = []
+    monkeypatch.setattr(kapp, "log_line", строки.append)
+    _android_прочитан(окно, monkeypatch, _АндроидСАккаунтом())
+    assert окно.last and окно.статус_сделки == ocenka.СТАТУС_РЕМОНТ
+    assert "аккаунт Google (1)" in окно.переклассификация
+    состояния = [с for с in строки if с.startswith("состояние: ")]
+    assert len(состояния) == 1 and "аккаунт Google (1)" in состояния[0]
+    for ключ in ("keys", "vibro", "bio", "charge"):
+        окно.s_work.отметить(ключ)
+    _тест_прошёл(окно)
+    окно.s_work.отметить("glue")
+    окно.s_work.отметить("glue")                                # «не работает» — но находка кабеля главнее
+    assert окно.статус_сделки == ocenka.СТАТУС_РЕМОНТ
+    assert len([с for с in строки if с.startswith("состояние: ")]) == 1, "та же причина — в журнал не пишем"
+    # новая сделка, чистый телефон: состояния в журнале нет; отметка «не работает» его меняет
+    # на дефект — это перемена, и она в журнале, один раз
+    строки.clear()
+    _android_прочитан(окно, monkeypatch)
+    from PySide6.QtWidgets import QApplication
+    for _ in range(10):
+        QApplication.processEvents()
+    assert окно.статус_сделки == ocenka.СТАТУС_ЧИСТЫЙ and окно.переклассификация is None
+    assert not [с for с in строки if с.startswith("состояние: ")]
+    окно.s_work.отметить("glue")
+    окно.s_work.отметить("glue")
+    окно.s_work.отметить("keys")
+    assert окно.статус_сделки == ocenka.СТАТУС_ДЕФЕКТ
+    assert len([с for с in строки if с.startswith("состояние: ")]) == 1
+
+
 def test_android_autotests_from_our_app_reach_the_screen_the_status_and_the_parcel(окно, monkeypatch):
     """Телефон проверил себя сам внутри нашего приложения, результат пришёл со страницей теста:
     на экране кассы провалы и «не смог» по строке, остальное одной строкой; провал переводит

@@ -2,4 +2,6 @@
 <resources>
     <string name="app_name">Pintel Check</string>
     <string name="open_from_kiosk">Pintel Check\n\nПроверку запускает касса — подключите телефон кабелем.</string>
+    <string name="selftest_title">Телефон проверяет себя</string>
+    <string name="selftest_hint">Положите телефон на стол экраном вверх и не трогайте. Он повибрирует, подаст звук и включит вспышку — так и надо. Около минуты.</string>
 </resources>

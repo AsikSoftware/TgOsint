@@ -3244,6 +3244,10 @@ def test_a_returning_client_continues_the_old_deal_instead_of_a_new_one(окно
 
     поймано = _через_сервер(окно, monkeypatch)
     _тест_прошёл(окно)
+    # результат теста меняет сделку — касса тут же переспрашивает у бота цену (11.12.2026) и
+    # держит отправку до ответа; здесь бота нет, вопрос срывается, и касса отпускает кнопку
+    окно.tasks[-1].wait(5000)
+    QApplication.processEvents()
     _медиа_собраны(окно)
     assert э.b_отправить.isEnabled()
     э._отправить()
@@ -3516,6 +3520,33 @@ def test_android_test_page_opens_on_the_phone_by_cable_when_the_link_arrives(о�
         if any("adb_enabled 0" in в for в in окр.вызовы):
             break
     assert any("adb_enabled 0" in в for в in окр.вызовы) and окно._android_связь is None
+
+
+def test_android_autotests_from_our_app_reach_the_screen_the_status_and_the_parcel(окно, monkeypatch):
+    """Телефон проверил себя сам внутри нашего приложения, результат пришёл со страницей теста:
+    на экране кассы провалы и «не смог» по строке, остальное одной строкой; провал переводит
+    сделку в «Присутствует дефект» (автоцены нет); в посылке боту — словарь автотестов и
+    строка словами в комментарии оценщика."""
+    from pintel_core import phonetest
+    from pintel_core.external import ocenka
+    _android_прочитан(окно, monkeypatch)
+    assert окно.last and окно.статус_сделки == ocenka.СТАТУС_ЧИСТЫЙ
+    res = {**{k: phonetest.ОК for k in phonetest.КЛЮЧИ},
+           "автотесты": {"vibration": "fail", "gps": "skip", "wifi": "ok", "bluetooth": "ok", "buttons": "ok"},
+           "автотесты_как": {"vibration": "дрожь 0.01 против покоя 0.01", "gps": "спутников не видно"}}
+    окно._тест_с_телефона(res)
+    строки = [окно.s_work.тест_список.itemAt(i).widget().text() for i in range(окно.s_work.тест_список.count())]
+    assert any("Вибромотор — не прошёл (дрожь 0.01" in т for т in строки)
+    assert any("GPS — не смог проверить (спутников не видно)" in т for т in строки)
+    assert any(т.startswith("✓  в порядке (3): ") and "Wi-Fi" in т and "Кнопки громкости" in т for т in строки)
+    assert окно.статус_сделки == ocenka.СТАТУС_ДЕФЕКТ and "Вибромотор" in окно.переклассификация
+    assert окно.last["report"]["android"]["автотесты"]["vibration"] == "fail"
+    assert "сам телефон не смог проверить: GPS" in окно.last["report"]["не_прочиталось"]
+    окно.s_work.цвет_выбран = "BLACK"                        # цвет Android выбирает сотрудник
+    п = окно._собрать_посылку(окно.s_work.данные(), клиент_нужен=False)
+    assert п["платформа"] == "android" and п["тест_телефона"]["автотесты"]["buttons"] == "ok"
+    assert п["сделка"]["phone_status"] == ocenka.СТАТУС_ДЕФЕКТ
+    assert "Сам телефон: 3 из 5 в порядке; НЕ ПРОШЛИ: Вибромотор; не смог проверить: GPS" in п["сделка"]["comment_ocenka"]
 
 
 def test_an_android_older_than_10_is_refused_before_anything_is_read(окно, monkeypatch):

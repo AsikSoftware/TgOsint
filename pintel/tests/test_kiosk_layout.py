@@ -372,6 +372,17 @@ def test_every_page_of_the_deal_screen_fits(открыть, отчёт):
     экран.правая.setCurrentIndex(ui_deal.СТР_МЕДИА)
     assert _замечания(экран) == [], "медиа с результатом теста"
 
+    # Android: под семью строками — что телефон проверил сам: три провала, два «не смог» и
+    # всё остальное одной строкой; это самый длинный результат, и он обязан поместиться
+    авто = {k: phonetest.ОК for k in phonetest.АВТО_КЛЮЧИ}
+    авто.update({"vibration": phonetest.ПЛОХО, "speaker_ear": phonetest.ПЛОХО, "flash": phonetest.ПЛОХО,
+                 "gps": phonetest.ПРОПУСК, "sim": phonetest.ПРОПУСК})
+    экран.set_тест({**{к: phonetest.ПЛОХО for к in phonetest.КЛЮЧИ}, "автотесты": авто,
+                    "автотесты_как": {"vibration": "дрожь 0.01 против покоя 0.01", "gps": "спутников не видно"}})
+    assert экран.тест_список.count() == len(phonetest.КЛЮЧИ) + 1 + 5 + 1
+    экран.правая.setCurrentIndex(ui_deal.СТР_ТЕСТ)
+    assert _замечания(экран) == [], "тест с автотестами Android"
+
     экран.правая.setCurrentIndex(ui_deal.СТР_РУЧНАЯ)
     экран.отметить("keys")                    # работает
     экран.отметить("glue")

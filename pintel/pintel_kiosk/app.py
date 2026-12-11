@@ -16,6 +16,7 @@ from PySide6.QtGui import QColor, QIcon, QKeySequence, QPainter, QPalette, QShor
 from PySide6.QtWidgets import QApplication, QFrame, QGraphicsScene, QGraphicsView, QMainWindow, QStackedWidget
 
 from pintel_core import phonetest, previous
+from pintel_core.analysis import android as android_mod
 from pintel_core.devicelink import android_adb, apple_service, connect, tether
 from pintel_core.devicelink.connect import NO_DEVICE, NO_DRIVER, READY
 from pintel_core.external import ms_update, ocenka
@@ -2431,8 +2432,17 @@ class KioskWindow(QMainWindow):
         self.тест_телефона = res
         self.тест_опрос.stop()
         self._экран_проверок().set_тест(res)
-        плох = [имя for _, имя in phonetest.плохие(res)]
+        плох = ([имя for _, имя in phonetest.плохие(res)]
+                + [имя for _, имя in phonetest.авто_плохие(res)])
         log_line("тест на телефоне: " + phonetest.словами(res))
+        # Результат — часть отчёта: провал (руками клиента или у самого телефона) переводит
+        # сделку в «Присутствует дефект», как отметка сотрудника, и автоцены у неё нет.
+        rep = (self.last or {}).get("report") if not self.мс_режим else None
+        if rep is not None and self.state == "work":
+            android_mod.добавить_автотесты(rep, res)
+            if phonetest.автотесты(res):
+                self.s_work.показать(rep)
+            self._классифицировать(rep)
         if self.мс_режим:
             # Сделки здесь нет, но оценка на сервере есть — значит и тест обязан лечь в неё:
             # иначе телефон со склада останется в базе без того, что мы про него узнали.
@@ -2444,6 +2454,7 @@ class KioskWindow(QMainWindow):
             # найденное руками кабель не видит, и состояние сделки обязано это учесть
             self.s_work.сказать("Тест на телефоне не прошёл: " + ", ".join(плох)
                                        + ". Сделка уйдёт на оценку человеку.")
+        self._цена_пересчитать()
 
     def отправка_не_удалась(self, текст):
         self.s_work.занято("")

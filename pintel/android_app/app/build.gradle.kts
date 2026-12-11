@@ -11,8 +11,8 @@ android {
         applicationId = "kz.pintel.check"
         minSdk = 29                 // Android 10: старее не принимаем (решение владельца 11.12.2026)
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1"
+        versionCode = 2
+        versionName = "0.2"
     }
 
     buildTypes {

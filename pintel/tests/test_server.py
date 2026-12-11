@@ -586,11 +586,16 @@ def test_the_phone_test_lives_on_our_domain(app):
 
     assert k.get("/api/kiosk/phone/QR123TEST", headers=H).json()["готов"] is False
     ответ = {k2: phonetest.ОК for k2 in phonetest.КЛЮЧИ}
-    ответ.update({"speaker": phonetest.ПЛОХО, "устройство": "iPhone", "чужое": "выкинуть"})
+    ответ.update({"speaker": phonetest.ПЛОХО, "устройство": "iPhone", "чужое": "выкинуть",
+                  "автотесты": {"vibration": "fail", "gps": "skip", "чужое": "ok"},
+                  "автотесты_как": {"gps": "спутников не видно", "чужое": "x"}})
     assert телефон.post("/api/phone/QR123TEST", json=ответ).status_code == 200
     готово = k.get("/api/kiosk/phone/QR123TEST", headers=H).json()
     assert готово["готов"] is True and готово["результат"]["speaker"] == "fail"
     assert "чужое" not in готово["результат"]                  # в базу ложатся только наши ключи
+    # что телефон проверил сам (приложение на Android) — отдельным словарём, тоже только наши ключи
+    assert готово["результат"]["автотесты"] == {"vibration": "fail", "gps": "skip"}
+    assert готово["результат"]["автотесты_как"] == {"gps": "спутников не видно"}
     assert телефон.post("/api/phone/QR123TEST", json={"мусор": 1}).status_code == 400
     assert k.get("/api/kiosk/phone/NETAKOGO", headers=H).status_code == 404
 

@@ -244,3 +244,49 @@ def test_the_test_page_has_no_way_to_skip_a_test():
     assert ">Пропустить" not in стр
     assert "камНеСнимает()" in стр and "Камера не снимает" in стр
     assert "мультиНеУспели" in стр and "сенсорНеУспели" in стр           # выходы «не работает» на месте
+
+
+def test_autotests_come_through_with_our_keys_only_and_read_as_words():
+    """Автотесты — то, что телефон Android проверил сам внутри нашего приложения. Едут отдельным
+    словарём: чужие ключи и чужие ответы отбрасываются, пояснения режутся и привязаны к ключу.
+    «fail» — дефект, «skip» — не смог проверить, и в строке для оценщика они названы порознь."""
+    res = phonetest.разобрать({**{k: phonetest.ОК for k in phonetest.КЛЮЧИ},
+                               "автотесты": {"vibration": "fail", "gps": "skip", "wifi": "ok",
+                                             "чужое": "ok", "nfc": "плохо"},
+                               "автотесты_как": {"gps": "спутников не видно", "vibration": 7,
+                                                 "wifi": "", "чужое": "x", "nfc": "y"}})
+    assert res["автотесты"] == {"vibration": "fail", "gps": "skip", "wifi": "ok"}
+    assert res["автотесты_как"] == {"gps": "спутников не видно", "vibration": "7"}
+    assert phonetest.авто_плохие(res) == [("vibration", "Вибромотор")]
+    assert phonetest.авто_пропущенные(res) == [("gps", "GPS")]
+    assert phonetest.коротко_авто(res) == [("vibration", "Вибромотор", "fail"), ("wifi", "Wi-Fi", "ok"),
+                                           ("gps", "GPS", "skip")]
+    assert phonetest.авто_как(res, "gps") == "спутников не видно"
+    assert phonetest.авто_как(res, "wifi") == phonetest.АВТО_КАК["wifi"]      # нет пояснения — наше описание
+    assert phonetest.словами(res).endswith(
+        "Сам телефон: 1 из 3 в порядке; НЕ ПРОШЛИ: Вибромотор; не смог проверить: GPS")
+    # у iPhone автотестов нет — ни ключа, ни строки, ни строк на экране
+    пусто = phonetest.разобрать({k: phonetest.ОК for k in phonetest.КЛЮЧИ})
+    assert "автотесты" not in пусто and phonetest.авто_словами(пусто) == "" and phonetest.коротко_авто(пусто) == []
+    assert phonetest.готов(пусто)                            # семь ответов — тест полный и без них
+    # ключи ASCII и без повторов: они едут в JSON со страницы и в посылку боту
+    assert len(set(phonetest.АВТО_КЛЮЧИ)) == len(phonetest.АВТО_КЛЮЧИ)
+    assert all(k.isascii() and k == k.lower() for k in phonetest.АВТО_КЛЮЧИ)
+
+
+def test_the_page_inside_our_android_app_runs_four_steps_and_sends_the_autotests():
+    """Внутри приложения (объект PintelNative) телефон уже проверил себя сам: клиенту остаются
+    сенсор, мультитач, экран и кнопки громкости; динамик, микрофон и камеры в семи привычных
+    строках заполняются из автотестов, сами автотесты едут отдельным словарём."""
+    страница = open(phoneweb.СТРАНИЦА, encoding="utf-8").read()
+    assert "PintelNative.autotests" in страница and "window.PintelKeys=" in страница
+    assert 'к:"buttons"' in страница and "function кнопкиПуск(" in страница and "кнопкиНеУспели" in страница
+    assert "тело.автотесты=" in страница and "тело.автотесты_как=" in страница
+    for строка in ("тело.speaker=", "тело.mic=", "тело.camera_back=", "тело.camera_front="):
+        assert строка in страница, строка
+    assert "delete тело.buttons" in страница                 # кнопки — тоже «сам телефон», отдельным ключом не едут
+    # имена автотестов на странице — те же, что показывает касса
+    for ключ, имя, _ in phonetest.АВТОТЕСТЫ:
+        assert f'{ключ}:"{имя}"' in страница, ключ
+    # кнопок на странице без приложения нет: браузер их нажатий не видит
+    assert страница.index('к:"buttons"') > страница.index("if(АВТО&&АВТО.results){")

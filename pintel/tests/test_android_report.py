@@ -107,3 +107,39 @@ def test_the_evaluator_comment_names_the_locks_of_android():
     assert "загрузчик разблокирован" in строка and "аккаунт Google: остался (2)" in строка
     assert "SM-S918B" in строка and "патч 2026-11-01" in строка
     assert "Замки: Аккаунт Google" in ocenka.комментарий_оценщика(rep)
+
+
+def test_autotests_land_in_the_report_and_a_failure_is_a_defect():
+    """Результат теста пришёл с телефона → в отчёт: что телефон проверил сам, что не смог
+    (в «не прочиталось»), что не прошло (во «внимание» и в состояние «Присутствует дефект»,
+    как отметка сотрудника). Повторный приход того же результата ничего не задваивает."""
+    from pintel_core import phonetest
+    семь = {k: phonetest.ОК for k in phonetest.КЛЮЧИ}
+    rep = _чистый()
+    res = phonetest.разобрать({**семь, "автотесты": {"vibration": "fail", "gps": "skip", "wifi": "ok"},
+                               "автотесты_как": {"vibration": "дрожь 0.01 против покоя 0.01"}})
+    android_mod.добавить_автотесты(rep, res)
+    assert rep["android"]["автотесты"] == {"vibration": "fail", "gps": "skip", "wifi": "ok"}
+    assert rep["android"]["автотесты_как"]["vibration"].startswith("дрожь") and rep["android"]["автотесты_как"]["wifi"]
+    assert "сам телефон не смог проверить: GPS" in rep["не_прочиталось"]
+    assert rep["внимание"][0] == "сам телефон: НЕ прошли Вибромотор"
+    статус, почему = ocenka.переклассифицировать("норма", rep, None)
+    assert статус == ocenka.СТАТУС_ДЕФЕКТ and почему == "тест на телефоне: Вибромотор — НЕ прошли"
+    android_mod.добавить_автотесты(rep, res)
+    assert rep["не_прочиталось"].count("сам телефон не смог проверить: GPS") == 1
+    assert len([x for x in rep["внимание"] if x.startswith("сам телефон")]) == 1
+    # всё в порядке — состояние чистое
+    rep2 = _чистый()
+    android_mod.добавить_автотесты(rep2, phonetest.разобрать({**семь, "автотесты": {"vibration": "ok"}}))
+    assert ocenka.переклассифицировать("норма", rep2, None) == (ocenka.СТАТУС_ЧИСТЫЙ, None)
+    assert not rep2["внимание"] or not rep2["внимание"][0].startswith("сам телефон")
+    # провал в тесте руками клиента (экран) — тоже дефект; и без автотестов (iPhone) тоже
+    rep3 = _чистый()
+    android_mod.добавить_автотесты(rep3, phonetest.разобрать({**семь, "screen": phonetest.ПЛОХО}))
+    assert "android" in rep3 and "автотесты" not in rep3["android"]
+    assert ocenka.переклассифицировать("норма", rep3, None) == (
+        ocenka.СТАТУС_ДЕФЕКТ, "тест на телефоне: Экран — НЕ прошли")
+    # находка кабеля главнее: стоп даёт «ремонт», а не «дефект»
+    rep4 = android_mod.build(ПАСПОРТ, [IMEI1], 256, управление=True)
+    android_mod.добавить_автотесты(rep4, res)
+    assert ocenka.переклассифицировать("норма", rep4, None)[0] == ocenka.СТАТУС_РЕМОНТ

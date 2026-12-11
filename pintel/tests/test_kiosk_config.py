@@ -89,8 +89,17 @@ def test_the_build_carries_a_bridge_for_points_on_the_old_name():
     assert "Copy-Item dist\\PintelDiagnostics\\PintelDiagnostics.exe dist\\PintelDiagnostics\\pintel-kiosk.exe" in текст
     assert "dist\\PintelDiagnostics\\pintel-kiosk.exe -ArgumentList \"--selftest\"" in текст
     assert "Copy-Item PintelDiagnostics_Windows_x64.zip pintel-kiosk_Windows_x64.zip" in текст
-    релиз = текст.split("gh release create")[1].splitlines()[0]
-    assert "PintelDiagnostics_Windows_x64.zip pintel-kiosk_Windows_x64.zip" in релиз
+    # Релиз создаётся в двух ветках одного шага: тестовая сборка (владелец, 11.12.2026:
+    # «собери, но только отдельно, рабочих не должно коснуться») — предрелизом и БЕЗ архивов
+    # под прежним именем, чтобы старой сборке обновляться с него было нечем; рабочая — как и
+    # раньше, с обоими архивами. Рабочая ветка — последняя.
+    ветки = [к.splitlines()[0] for к in текст.split("gh release create")[1:]]
+    assert len(ветки) == 2, ветки
+    тестовая, рабочая = ветки
+    assert "PintelDiagnostics_Windows_x64.zip pintel-kiosk_Windows_x64.zip" in рабочая
+    assert "pintel-kiosk_Windows_x64.zip" not in тестовая and "PintelDiagnostics_Windows_x64.zip" in тестовая
+    assert "--prerelease" in текст.split("gh release create")[1].splitlines()[1]
+    assert 'if ($env:TEST_BUILD -eq "true")' in текст and "doctor-test-{0}" in текст
     # мак: программа внутри .app и архив — под обоими именами
     assert "Contents/MacOS/PintelDiagnostics dist/PintelDiagnostics.app/Contents/MacOS/pintel-kiosk" in текст
     assert 'cp "PintelDiagnostics_macOS_${ARCH}.zip" "pintel-kiosk_macOS_${ARCH}.zip"' in текст

@@ -5,6 +5,11 @@ name: Сборка Pintel Diagnostics
 
 on:
   workflow_dispatch:
+    inputs:
+      test_build:
+        description: 'Тестовая сборка: предрелиз с тегом doctor-test-N, точки его не видят (они берут только latest), сама себя не обновляет'
+        type: boolean
+        default: false
   push:
     branches: [claude/new-session-1hqkrp]
     paths:
@@ -16,6 +21,11 @@ permissions:
 
 env:
   PYTHONUTF8: '1'
+  # Тег релиза и метка внутри программы — одно и то же имя на все шаги. Тестовая сборка
+  # (владелец, 11.12.2026: «собери, но только отдельно, рабочих не должно коснуться») — предрелиз:
+  # касса на точках спрашивает у GitHub только /releases/latest, а предрелизы там не показываются.
+  BUILD_TAG: ${{ inputs.test_build && format('doctor-test-{0}', github.run_number) || format('doctor-{0}', github.run_number) }}
+  TEST_BUILD: ${{ inputs.test_build && 'true' || 'false' }}
 
 jobs:
   server-tests:
@@ -109,7 +119,7 @@ jobs:
         # по ней программа понимает, что вышла новая версия, и предлагает обновиться
         # блочный скаляр: в строке есть «: », и в обычном виде YAML считает её парой ключ-значение
         run: |
-          python -c "import json, io; io.open('dist/PintelDiagnostics/build_info.json', 'w', encoding='utf-8').write(json.dumps({'тег': 'doctor-${{ github.run_number }}'}, ensure_ascii=False))"
+          python -c "import json, io; io.open('dist/PintelDiagnostics/build_info.json', 'w', encoding='utf-8').write(json.dumps({'тег': '${{ env.BUILD_TAG }}'}, ensure_ascii=False))"
           type dist\PintelDiagnostics\build_info.json
 
       - name: Значок зашит в exe кассы
@@ -158,7 +168,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "doctor-${{ github.run_number }}" PintelDiagnostics_Windows_x64.zip pintel-kiosk_Windows_x64.zip `
+          if ($env:TEST_BUILD -eq "true") {
+            # Предрелиз: точки берут только latest и его не увидят. Архивов под прежним именем
+            # (pintel-kiosk_*) здесь нет нарочно — старой сборке обновляться с него нечем.
+            gh release create "$env:BUILD_TAG" PintelDiagnostics_Windows_x64.zip `
+              --prerelease --target $env:GITHUB_SHA --title "ТЕСТ — не для точек — сборка #${{ github.run_number }}" `
+              --notes "Тестовая сборка PintelDiagnostics: ставится руками на машину для проверки, сама не обновляется и на точки не уезжает (предрелиз, точки берут только latest). Windows: распаковать папку PintelDiagnostics и запустить PintelDiagnostics.exe. Мак: архив PintelDiagnostics_macOS_arm64.zip приедет в этот же предрелиз через несколько минут. Данные и токен точки — в той же папке, что у рабочей программы (%LOCALAPPDATA%\PintelKiosk), поэтому на одной машине рабочую и тестовую вместе не запускать."
+            exit $LASTEXITCODE
+          }
+          gh release create "$env:BUILD_TAG" PintelDiagnostics_Windows_x64.zip pintel-kiosk_Windows_x64.zip `
             --target $env:GITHUB_SHA --title "Pintel Diagnostics — сборка #${{ github.run_number }}" `
             --notes "Программа точки PintelDiagnostics (до 10.12.2026 — pintel-kiosk: архив под прежним именем лежит здесь же, по нему точки на прежней сборке обновляются сами). Windows: распаковать папку PintelDiagnostics и запустить PintelDiagnostics.exe; дальше программа обновляется сама, в первую свободную минуту. Токен точки и настройки лежат в %LOCALAPPDATA%\PintelKiosk. iTunes ставить не нужно: службу Apple программа ставит сама. Мак: архив PintelDiagnostics_macOS_arm64.zip приедет в этот же релиз через несколько минут, установка — pintel/deploy/КАССА_НА_МАКЕ.md. Сервер кассы живёт на VPS и из сборок убран (владелец, 25.11.2026); консольный доктор тоже — он нужен только при разработке, запускается из исходников."
 
@@ -204,7 +222,7 @@ jobs:
         # по ней программа понимает, что вышла новая версия. Лежит рядом с самой программой
         # внутри .app — там же её ищет updater.свой_тег
         run: |
-          python -c "import json, io; io.open('dist/PintelDiagnostics.app/Contents/MacOS/build_info.json', 'w', encoding='utf-8').write(json.dumps({'тег': 'doctor-${{ github.run_number }}'}, ensure_ascii=False))"
+          python -c "import json, io; io.open('dist/PintelDiagnostics.app/Contents/MacOS/build_info.json', 'w', encoding='utf-8').write(json.dumps({'тег': '${{ env.BUILD_TAG }}'}, ensure_ascii=False))"
           cat dist/PintelDiagnostics.app/Contents/MacOS/build_info.json
       - name: Мост для мака на прежней сборке
         # Сценарий подмены прежней сборки проверяет, что внутри новой программы есть
@@ -241,4 +259,9 @@ jobs:
       - name: Положить в релиз
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "doctor-${{ github.run_number }}" PintelDiagnostics_macOS_*.zip pintel-kiosk_macOS_*.zip --clobber
+        run: |
+          if [ "$TEST_BUILD" = "true" ]; then
+            gh release upload "$BUILD_TAG" PintelDiagnostics_macOS_*.zip --clobber
+          else
+            gh release upload "$BUILD_TAG" PintelDiagnostics_macOS_*.zip pintel-kiosk_macOS_*.zip --clobber
+          fi

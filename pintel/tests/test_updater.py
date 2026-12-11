@@ -67,6 +67,18 @@ def test_unknown_tag_shape_does_not_install_anything():
     assert итог["есть"] is False and "вручную" in итог["почему"]
 
 
+def test_a_test_build_never_updates_itself_and_says_so_on_screen():
+    """Тестовая сборка (предрелиз doctor-test-N) стоит на машине для проверки: рабочий релиз —
+    и старше, и новее — её не трогает, иначе посреди отладки проверяли бы другую программу.
+    Точки её не видят и так: они спрашивают только /releases/latest, предрелизов там нет."""
+    for релиз_тег in ("doctor-133", "doctor-150"):
+        итог = updater.разобрать_релиз(релиз(релиз_тег), АРХИВ, "doctor-test-140")
+        assert итог["есть"] is False and "тестовая сборка" in итог["почему"], итог
+    assert updater.тестовая("doctor-test-140") and not updater.тестовая("doctor-140")
+    assert "ТЕСТОВАЯ сборка 140" in updater.версия_словами("doctor-test-140")
+    assert updater.версия_словами("doctor-140").endswith("(сборка 140)")
+
+
 def test_release_without_our_archive_is_not_an_update():
     """В релизе лежат три архива; если нашего нет — обновляться нечем."""
     итог = updater.разобрать_релиз(релиз(имя="pintel-server_Windows_x64.zip"), АРХИВ, "doctor-45")

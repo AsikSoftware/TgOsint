@@ -752,6 +752,8 @@ function send(){
   var тело={};
   for(var i=0;i<ТЕСТЫ.length;i++) тело[ТЕСТЫ[i].к]=res[ТЕСТЫ[i].к]||"skip";
   тело.устройство=navigator.userAgent;
+  // внутри нашего приложения на Android телефон говорит о себе сам (модель, накопитель, root)
+  if(window.PintelNative&&PintelNative.info){try{тело.android=JSON.parse(PintelNative.info());}catch(e){}}
   тело.когда=new Date().toISOString();
   if(заметки.length) тело.заметка=заметки.join("; ");
   fetch("/api/phone/"+token,{method:"POST",headers:{"Content-Type":"application/json"},

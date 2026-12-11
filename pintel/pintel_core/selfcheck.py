@@ -37,6 +37,9 @@ import traceback
     ("pymobiledevice3.remote.core_device.device_info", "DeviceInfoService"),
     ("qrcode", None),
     ("httpx", None),
+    # Android по кабелю — свои модули: в exe их должен был втянуть spec
+    ("pintel_core.devicelink.android_adb", "обеспечить"),
+    ("pintel_core.analysis.android", "build"),
 )
 
 

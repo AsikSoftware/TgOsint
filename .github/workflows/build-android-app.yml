@@ -1,0 +1,42 @@
+# Pintel Check — приложение для Android-телефона клиента (pintel/android_app/).
+# Запускается только руками: сборка кассы заберёт готовый APK артефактом последней удачной
+# сборки отсюда и положит его в pintel_core/assets/android/. Нет артефакта — касса открывает
+# тест на Android браузером телефона.
+name: Приложение Android (Pintel Check)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: pintel/android_app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-35 build-tools;35.0.0 platform-tools'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+      - name: Сборка APK
+        # подпись отладочная: касса ставит и снимает приложение сама, в магазин оно не идёт
+        run: gradle --no-daemon --console=plain assembleDebug
+      - name: Имя файла, которое ищет касса
+        run: cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/PintelCheck.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PintelCheck-apk
+          path: PintelCheck.apk
+          retention-days: 90
+          if-no-files-found: error

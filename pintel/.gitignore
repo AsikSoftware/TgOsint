@@ -8,3 +8,10 @@ __pycache__/
 *.egg-info/
 !tests/fixtures_real/*.json
 icon.icns
+
+# APK своего Android-приложения: его собирает CI (build-android-app.yml) и кладёт в сборку
+# кассы; в истории репозитория двоичному файлу не место
+pintel_core/assets/android/*.apk
+android_app/.gradle/
+android_app/**/build/
+android_app/local.properties

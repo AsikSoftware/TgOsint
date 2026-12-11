@@ -14,6 +14,8 @@ hidden = ['pymobiledevice3.remote.userspace_tunnel', 'pymobiledevice3.remote.cor
           'pintel_core.external.gsheet', 'pintel_core.external.ocenka', 'pintel_core.receipt',
           'pintel_core.external.ocenka_tg', 'pintel_core.external.ocenka_media', 'pintel_kiosk.ui_deal',
           'pintel_core.external.rfs', 'pintel_core.analysis.sealed', 'pintel_kiosk.ui_start',
+          # Android по кабелю: adb и отчёт (APK приложения, если есть, лежит в pintel_core/assets/android)
+          'pintel_core.devicelink.android_adb', 'pintel_core.analysis.android',
           # тест на телефоне клиента: мини-сервер и словарь ответов (страница — в assets)
           'pintel_kiosk.phoneweb', 'pintel_core.phonetest', 'pintel_core.selfcheck', 'pintel_core.colours',
           'pymobiledevice3.services.crash_reports',

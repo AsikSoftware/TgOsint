@@ -25,7 +25,8 @@ from pintel_core.analysis import legal as legal_mod
 from pintel_core.analysis import обязательное
 from pintel_core.analysis import report as report_mod
 from pintel_core.analysis import sealed as sealed_mod
-from pintel_core.devicelink import connect, repair_history, snapshot, tether
+from pintel_core.analysis import android as android_mod
+from pintel_core.devicelink import android_adb, connect, repair_history, snapshot, tether
 from pintel_core.devicelink.connect import NO_DEVICE, READY
 from pintel_core.external import rfs, sickw
 
@@ -1038,3 +1039,127 @@ class SealedPipeline(QThread):
         self.done.emit({"report": rep, "server": {"номер": self.client.local_number(), "локально": True},
                         "client_id": f"box-{uuid.uuid4().hex[:12]}", "serial": None, "out": out,
                         "запечатанный": True})
+
+
+# Сколько секунд ждать Android на кабеле. Клиент включает отладку на телефоне сам, по шагам
+# на экране, — это минуты, не секунды; но и бесконечно держать поток незачем.
+ЖДАТЬ_ANDROID_С = 15 * 60
+ОПРОС_ANDROID_С = 1.5
+
+
+class AndroidPipeline(QThread):
+    """Android по проводу: касса читает телефон командной строкой (ADB), без службы Apple.
+
+    Порядок: найти или скачать adb → ждать телефон (пока клиент включает отладку по шагам на
+    экране) → паспорт → ворота «не старее Android 10» → IMEI, объём → замки (прошивка,
+    аккаунт Google, корпоративное управление) → реестр РФС → отчёт в ключах iPhone-отчёта.
+    Базу IMEI (Sickw) для Android пока не спрашиваем — это записано в «не прочиталось», и
+    автоцены у такой сделки не будет.
+
+    Наружу — те же сигналы, что у остальных потоков. `подсказка` — шаги клиенту на экран
+    кассы: тут действует клиент, а не сотрудник, и показать их на кассе можно. Окружение
+    (`окр`) подменяется в тестах: ни телефона, ни adb, ни сети им не нужно."""
+    step = Signal(str, str, str)
+    подсказка = Signal(list, str)
+    done = Signal(dict)
+    failed = Signal(str)
+
+    def __init__(self, cfg, client, окр=None, parent=None):
+        super().__init__(parent)
+        self.cfg, self.client = cfg, client
+        self.окр = окр or android_adb.Система()
+        self.cancel = threading.Event()
+
+    def run(self):
+        try:
+            self._main()
+        except Exception as e:                                   # noqa: BLE001
+            log_line(traceback.format_exc())
+            self.failed.emit(f"{type(e).__name__}: {e}")
+
+    def _step(self, key, state, text=""):
+        log_line(f"android · шаг {key}: {state} {text}".rstrip())
+        self.step.emit(key, state, text)
+
+    def _ждать_телефон(self, adb):
+        """Пока телефон не на связи — говорим, что видим, и повторяем. → Телефон или None."""
+        было = None
+        начало = time.monotonic()
+        while not self.cancel.is_set():
+            список = android_adb.телефоны(self.окр, adb)
+            фраза, готов = android_adb.состояние_словами(список)
+            if фраза != было:
+                self._step("connect", "run", фраза)
+                было = фраза
+            if готов:
+                return список[0]
+            if time.monotonic() - начало > ЖДАТЬ_ANDROID_С:
+                return None
+            self.cancel.wait(ОПРОС_ANDROID_С)
+        return None
+
+    def _main(self):
+        self._step("connect", "run", "готовим инструмент Android")
+        try:
+            adb = android_adb.обеспечить(self.окр, сказать=lambda t: self._step("connect", "run", t))
+        except Exception as e:                                   # noqa: BLE001 — сеть, диск
+            self._step("connect", "fail", "инструмент не нашёлся")
+            self.failed.emit(f"инструмент Android (adb) не нашёлся и не скачался: {e}")
+            return
+        # Марку узнаем, только когда телефон ответит, а шаги нужны раньше: показываем общие,
+        # с оговоркой про Samsung — он у нас первый и у него первый шаг свой (Auto Blocker).
+        self.подсказка.emit(android_adb.подсказка_отладка("samsung"), "ждём телефон")
+        телефон = self._ждать_телефон(adb)
+        if телефон is None:
+            if not self.cancel.is_set():
+                self._step("connect", "fail", "телефон не появился")
+                self.failed.emit("Android так и не вышел на связь. Проверьте на телефоне "
+                                 "«Отладка по USB» и нажмите «Разрешить».")
+            return
+        сер = телефон.серийник
+        пас = android_adb.паспорт(self.окр, adb, сер)
+        имя = android_mod.название(пас.get("производитель"), пас.get("модель"))
+        self._step("connect", "done", имя)
+        ок, почему = android_adb.принимаем(пас)
+        if not ок:
+            self._step("passport", "fail", почему)
+            log_line(f"android: {имя}, {почему}")
+            self.failed.emit(почему)
+            return
+        self._step("passport", "run", "модель, память, IMEI")
+        imei = android_adb.imei(self.окр, adb, сер, пас.get("sdk"))
+        имеи = [x for x in (imei.get("imei1"), imei.get("imei2")) if x]
+        память = android_adb.память_гб(self.окр, adb, сер)
+        self._step("passport", "done" if имеи and память else "warn",
+                   " · ".join(x for x in (имя, f"{память} ГБ" if память else "объём не прочитался",
+                                          None if имеи else "IMEI не прочитался") if x))
+        log_line(f"android: {имя}, Android {пас.get('android')}, IMEI "
+                 + (", ".join(android_adb.маска_imei(x) for x in имеи) or "не прочитался")
+                 + f", {память or '?'} ГБ")
+        # Замки Android: чужая прошивка, аккаунт Google, корпоративное управление
+        self._step("locks", "run", "прошивка, аккаунты, управление")
+        взлом = android_adb.признаки_взлома(пас)
+        аккаунты = android_adb.аккаунты_google(self.окр, adb, сер)
+        упр = android_adb.управление(self.окр, adb, сер)
+        беды = list(взлом)
+        if аккаунты:
+            беды.append(f"аккаунт Google ({аккаунты})")
+        if упр:
+            беды.append("корпоративное управление")
+        self._step("locks", "fail" if беды else ("warn" if аккаунты is None else "done"),
+                   "; ".join(беды) if беды else ("аккаунты не прочитались" if аккаунты is None else "чисто"))
+        не_проверено = {"чёрный список (Sickw)": "для Android базу IMEI пока не спрашиваем"}
+        рфс, рфс_нет = проверить_рфс(self.cfg, [x for x in имеи if sickw.luhn_ok(x)], self._step)
+        if рфс_нет:
+            не_проверено["реестр РФС"] = рфс_нет
+        rep = android_mod.build(пас, имеи, память, рфс, не_проверено=не_проверено, взлом=взлом,
+                                аккаунты_google=аккаунты, управление=упр,
+                                ошибки_imei=imei.get("ошибки") or ())
+        out = os.path.join(data_dir(), "out", f"{datetime.now():%Y%m%d_%H%M%S}_android_{сер[-4:]}")
+        os.makedirs(out, exist_ok=True)
+        open(os.path.join(out, "report.json"), "w", encoding="utf-8").write(snapshot.dumps(rep))
+        self.done.emit({"report": rep, "server": {"номер": self.client.local_number(), "локально": True},
+                        "client_id": f"android-{uuid.uuid4().hex[:12]}", "serial": пас.get("серийник"),
+                        "out": out,
+                        "android": {"adb": adb, "серийник": сер, "производитель": пас.get("производитель"),
+                                    "apk": android_adb.найти_apk(self.окр), "пакет": None}})

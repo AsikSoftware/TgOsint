@@ -88,6 +88,20 @@ jobs:
           path: pintel/pytest.log
           if-no-files-found: ignore
 
+      - name: APK приложения Android (из последней удачной сборки build-android-app)
+        # Нет сборки или артефакт истёк — не беда: касса откроет тест на Android браузером телефона
+        shell: bash
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run_id=$(gh run list --workflow build-android-app.yml --status success --limit 1 --json databaseId -q '.[0].databaseId' || true)
+          if [ -n "$run_id" ]; then
+            gh run download "$run_id" --name PintelCheck-apk --dir pintel_core/assets/android && ls -la pintel_core/assets/android
+          else
+            echo "сборки приложения ещё не было — касса откроет тест браузером"
+          fi
+
       - name: Сборка киоска
         run: python -m PyInstaller --clean --noconfirm PintelDiagnostics.spec
 
@@ -172,6 +186,18 @@ jobs:
         # На маке тесты гоняются целиком: окна Qt здесь настоящие, и беды, которых не видно
         # на Windows, вылезают именно тут.
         run: QT_QPA_PLATFORM=offscreen python -m pytest -q tests
+      - name: APK приложения Android (из последней удачной сборки build-android-app)
+        shell: bash
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run_id=$(gh run list --workflow build-android-app.yml --status success --limit 1 --json databaseId -q '.[0].databaseId' || true)
+          if [ -n "$run_id" ]; then
+            gh run download "$run_id" --name PintelCheck-apk --dir pintel_core/assets/android && ls -la pintel_core/assets/android
+          else
+            echo "сборки приложения ещё не было — касса откроет тест браузером"
+          fi
       - name: Сборка кассы для мака
         run: python -m PyInstaller --clean --noconfirm PintelDiagnostics.spec
       - name: Метка сборки

@@ -3351,3 +3351,197 @@ def test_answers_wait_while_the_parcel_is_on_its_way_and_return_on_the_next_deal
         "сделка не создалась — ответить можно снова"
     э.начать()
     assert not э.b_отмена.isHidden() and not э.b_подумает.isEnabled(), "новая сделка: телефон не прочитан"
+
+
+# ---------- Android по кабелю ----------
+class _AndroidОкружение:
+    """Телефон на кабеле сразу «device», ответы — как у Galaxy S23 Ultra, номера вымышленные."""
+    IMEI = "490154203237518"
+
+    def __init__(self, props=None, устройства=None):
+        self.props = props or {
+            "ro.product.manufacturer": "samsung", "ro.product.model": "SM-S918B", "ro.product.name": "dm3qxeea",
+            "ro.build.version.release": "17", "ro.build.version.sdk": "37", "ro.product.first_api_level": "33",
+            "ro.build.version.security_patch": "2026-11-01", "ro.build.version.oneui": "90000",
+            "ro.build.display.id": "BP2A", "ro.serialno": "R5CW10ABCDE", "ro.boot.warranty_bit": "0",
+            "ro.boot.flash.locked": "1", "ro.boot.verifiedbootstate": "green",
+            "ro.boot.vbmeta.device_state": "locked", "gsm.sim.state": "READY", "gsm.operator.alpha": "Kcell"}
+        self.устройства = "R5CW10ABCDE device product:dm3qxeea model:SM_S918B\n" if устройства is None else устройства
+        self.вызовы = []
+
+    def платформа(self):
+        return "win32"
+
+    def запустить(self, команда, ждать=30):
+        self.вызовы.append(" ".join(команда))
+        if команда[1:3] == ["devices", "-l"]:
+            return 0, "List of devices attached\n" + self.устройства
+        if "shell" in команда:
+            ш = команда[-1]
+            if ш.startswith("getprop "):
+                return 0, self.props.get(ш.split(" ", 1)[1], "") + "\n"
+            if ш.startswith("service call iphonesubinfo 1 "):
+                справа = "........" + ".".join(self.IMEI) + "."
+                return 0, "Result: Parcel(\n" + "".join(f"  0x{n:08x}: 00000000 00000000 00000000 00000000 '{справа[n:n+16]}'\n"
+                                                      for n in range(0, len(справа), 16)) + ")"
+            if ш.startswith("service call iphonesubinfo"):
+                return 0, "Result: Parcel(\n  0x00000000: 00000000 00000000 '........')"
+            if ш.startswith("df -k /data"):
+                return 0, "Filesystem 1K-blocks Used Available Use% Mounted on\n/dev/block/dm-59 229437384 1 2 43% /data\n"
+            if ш.startswith("dumpsys account"):
+                return 0, "User UserInfo{0:Owner:c13}:\n  Accounts: 0\n"
+            if ш.startswith("dumpsys device_policy"):
+                return 0, "Current Device Policy Manager state:\n  Profile Owner (User 0): null\n"
+            return 0, ""
+        return 0, ""
+
+    def скачать(self, *a, **k):
+        raise AssertionError("в тесте adb не скачивают")
+
+    def распаковать(self, *a, **k):
+        raise AssertionError("в тесте adb не распаковывают")
+
+    def папка(self):
+        return "C:\\Local\\Pintel\\android"
+
+    def есть(self, путь):
+        return путь == "C:\\adb\\adb.exe"
+
+    def который(self, имя):
+        return None
+
+    def переменная(self, имя):
+        return "C:\\adb\\adb.exe" if имя == "PINTEL_ADB" else None
+
+    def рядом_с_программой(self):
+        return None
+
+    def дом(self):
+        return "C:\\Users\\kassa"
+
+
+def _android_прочитан(окно, monkeypatch, окр=None):
+    from PySide6.QtWidgets import QApplication
+    from pintel_kiosk import worker
+    окно.cfg.update({"ocenka_bot": "PintelOlxBot"})
+    monkeypatch.setattr(worker.rfs, "проверить", lambda imeis, cache_dir=None, proxy=None, **kw: [
+        {"imei": i, "verdict": "verified", "status_text": "Верифицирован", "deadline": None, "text": "ок", "ok": True}
+        for i in imeis])
+    окно.android_окр = окр or _AndroidОкружение()
+    окно.начать_сделку()
+    окно.анкета_готова({"состояние": "норма", "платформа": "android", "имя": "Зама",
+                        "телефон": "+77058837953", "imei": []})
+    assert окно.android is not None and окно.android.wait(8000)
+    for _ in range(30):                                         # сигналы из потока — через очередь
+        QApplication.processEvents()
+        if окно.last or окно.s_work.подсказка.text().startswith("Android не прочитался"):
+            break
+    return окно.android_окр
+
+
+def test_android_phone_is_read_by_cable_with_adb_not_the_apple_service(окно, monkeypatch):
+    """Android: анкета → поток adb → паспорт, IMEI, объём, замки, реестр РФС → отчёт на экране
+    в тех же местах, что у iPhone. Батарею не смотрим, данных Apple нет, базу IMEI не спрашиваем."""
+    from pintel_core.devicelink.connect import READY
+    окр = _android_прочитан(окно, monkeypatch)
+    assert окно.last and окно.last.get("android") and окно.last["report"]["android"]["версия"] == "17"
+    rep = окно.last["report"]
+    assert rep["паспорт"]["модель"] == "Samsung Galaxy S23 Ultra" and rep["паспорт"]["imei"] == _AndroidОкружение.IMEI
+    assert rep["память"]["объём_гб"] == 256 and rep["батарея"]["здоровье_%"] is None
+    assert "Galaxy S23 Ultra" in окно.s_work.аппарат.text() and "256 ГБ" in окно.s_work.аппарат.text()
+    assert "Android 17" in окно.s_work.аппарат_подробно.text()
+    assert окно.s_work.вердикт_подпись.text() == "батарею не смотрим"
+    # строки шагов: батарея, Apple, база IMEI и выгрузка спрятаны; реестр и замки — на месте
+    assert окно.s_work.шаги["battery"].isHidden() and окно.s_work.шаги["apple"].isHidden()
+    assert окно.s_work.шаги["sickw"].isHidden() and окно.s_work.шаги["upload"].isHidden()
+    assert not окно.s_work.шаги["rfs"].isHidden() and not окно.s_work.шаги["locks"].isHidden()
+    # чистый аппарат: состояние «Не был в ремонте», как у iPhone без находок
+    assert окно.статус_сделки == "Не был в ремонте" and окно.код_медиа
+    # обязательное: без цвета не пустим (его выбирает сотрудник), остальное прочитано
+    assert [x["ключ"] for x in окно.s_work.обязательное_не_прочитано()] == ["цвет"]
+    assert not окно.s_work.цвет_блок.isHidden()
+    # IMEI в журнал — только маской
+    assert not any(_AndroidОкружение.IMEI in в for в in окр.вызовы if "log" in в)
+    # iPhone-кабель эту сделку не трогает
+    запуски = []
+    окно.start_check = lambda: запуски.append(1)
+    окно.on_tick(READY, "", 1)
+    assert not запуски
+
+
+def test_android_parcel_goes_to_the_bot_without_battery_and_with_the_platform(окно, monkeypatch):
+    """Посылка Android собирается без процента батареи и panic full; платформа записана."""
+    _android_прочитан(окно, monkeypatch)
+    окно.s_work.цвет_выбран = "BLACK"
+    п = окно._собрать_посылку(окно.s_work.данные(), клиент_нужен=False)
+    assert п["платформа"] == "android" and п["сделка"]["akb_exact"] is None and п["сделка"]["panic_full"] is None
+    assert п["сделка"]["model"] == "Samsung Galaxy S23 Ultra" and п["сделка"]["phone_status"] == "Не был в ремонте"
+    assert п["сделка"]["ddr"] == 256 and п["imei"] == [_AndroidОкружение.IMEI]
+    assert "Android 17" in п["сделка"]["comment_ocenka"]
+    assert "чёрный список (Sickw)" in " ".join(п.get("не_прочиталось") or [])
+
+
+def test_android_test_page_opens_on_the_phone_by_cable_when_the_link_arrives(окно, monkeypatch):
+    """Телефон на кабеле — страницу теста открываем на нём сами, когда адрес известен; QR
+    клиенту не нужен. Уборка в конце: отладку выключаем, приложение (если ставили) снимаем."""
+    from PySide6.QtWidgets import QApplication
+    окр = _android_прочитан(окно, monkeypatch)
+    assert окно._android_связь
+
+    def открыто(код):
+        for _ in range(60):
+            QApplication.processEvents()
+            if any("android.intent.action.VIEW" in в and "/t/" + код in в for в in окр.вызовы):
+                return True
+        return False
+
+    # В тесте сервера нет — адрес теста уже местный (мини-сервер кассы), и он открыт на
+    # телефоне сразу после чтения. Местный адрес идёт по кабелю: проброс порта и localhost.
+    первый = окно.код_теста
+    assert открыто(первый) and окно._android_связь.get("тест_открыт")
+    if окно.ссылка_теста.startswith("http://"):
+        assert any("reverse tcp:" in в for в in окр.вызовы)
+        assert any("http://localhost:" in в and "/t/" + первый in в for в in окр.вызовы)
+    assert "уже открыт на телефоне" in окно.s_work.тест_подсказка.text()
+    # «Другой код» — новая ссылка открывается на телефоне заново, прежняя не считается
+    окно.новый_код_теста()
+    assert окно.код_теста != первый
+    окно._тест_на_домене(окно.код_теста, "https://kiosk.pintelkz.com/t/" + окно.код_теста)
+    assert открыто(окно.код_теста)
+    assert any("https://kiosk.pintelkz.com/t/" + окно.код_теста in в for в in окр.вызовы)
+    # конец сделки — уборка
+    окно.go_home()
+    for _ in range(40):
+        QApplication.processEvents()
+        if any("adb_enabled 0" in в for в in окр.вызовы):
+            break
+    assert any("adb_enabled 0" in в for в in окр.вызовы) and окно._android_связь is None
+
+
+def test_an_android_older_than_10_is_refused_before_anything_is_read(окно, monkeypatch):
+    """Старее Android 10 не принимаем (владелец, 11.12.2026): ворота до IMEI и объёма."""
+    окр = _AndroidОкружение()
+    окр.props.update({"ro.build.version.release": "9", "ro.build.version.sdk": "28", "ro.build.version.oneui": ""})
+    _android_прочитан(окно, monkeypatch, окр)
+    assert окно.last is None
+    assert "старее 10" in окно.s_work.подсказка.text()
+    assert not any("iphonesubinfo" in в for в in окр.вызовы)
+
+
+def test_intake_screen_switches_between_iphone_and_android():
+    """Анкета: iPhone по умолчанию; Android — запечатанного нет (его читают по базе IMEI),
+    IMEI с коробки не спрашиваем, в данных стоит платформа."""
+    QApplication.instance() or QApplication([])
+    а = ui_start.StartScreen("16/38")
+    а.начать()
+    assert а.данные()["платформа"] == "iphone" and а.кнопки["новый"].isEnabled()
+    а.платформа_кнопки["android"].setChecked(True)
+    assert а.данные()["платформа"] == "android" and not а.кнопки["новый"].isEnabled()
+    а.кнопки["норма"].setChecked(True)
+    assert not а._чего_не_хватает() and "Android" in а.подсказка.text()
+    а.кнопки["новый"].setEnabled(True)                          # как если бы нажали раньше переключения
+    а.кнопки["новый"].setChecked(True)
+    assert а._чего_не_хватает() and а.imei_блок.isHidden()
+    а.начать()
+    assert а.данные()["платформа"] == "iphone"
+    а.deleteLater()

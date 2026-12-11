@@ -34,6 +34,13 @@ from .ui_deal import QSS_DEAL, _кнопка, нормальный_телефо�
     ("новый", "Новый, запечатан", "Коробку не вскрываем — по IMEI"),
 )
 
+# Какой это телефон. iPhone читает служба Apple, Android — командная строка по кабелю, и
+# клиенту для этого нужно включить на телефоне отладку (шаги покажет экран сделки).
+ПЛАТФОРМЫ = (("iphone", "iPhone"), ("android", "Android"))
+ПОДСКАЗКА_ANDROID = ("Android: подключим кабелем; клиент включит на телефоне «Отладка по USB» "
+                     "по шагам на экране. Старее Android 10 не принимаем.")
+ПОДСКАЗКА_ANDROID_НОВЫЙ = "Запечатанный Android пока оформляется в боте — выберите другое состояние."
+
 ПОДСКАЗКИ = {
     "новый": "Кабель не нужен: введите IMEI с коробки — модель, объём и цвет придут из базы.",
     "ремонт": "Подключим кабелем и проверим. Цену назначит оценщик.",
@@ -181,7 +188,26 @@ class StartScreen(Screen):
                                color=C["muted"])
         self.подсказка.setAlignment(Qt.AlignHCenter)
         self.root.addWidget(self.подсказка)
-        self.root.addSpacing(30)
+        self.root.addSpacing(18)
+
+        # iPhone или Android — одной строкой кнопок над плитками
+        платф = QHBoxLayout()
+        платф.setSpacing(12)
+        платф.addStretch(1)
+        self.платформа_группа = QButtonGroup(self)
+        self.платформа_группа.setExclusive(True)
+        self.платформа_кнопки = {}
+        for ключ, имя in ПЛАТФОРМЫ:
+            b = _кнопка(имя, "small")
+            b.setCheckable(True)
+            b.setMinimumWidth(190)
+            b.toggled.connect(self._проверить)
+            self.платформа_группа.addButton(b)
+            self.платформа_кнопки[ключ] = b
+            платф.addWidget(b)
+        платф.addStretch(1)
+        self.root.addLayout(платф)
+        self.root.addSpacing(18)
 
         ряд = QHBoxLayout()
         ряд.setSpacing(20)
@@ -262,6 +288,7 @@ class StartScreen(Screen):
         for b in self.кнопки.values():
             b.setChecked(False)
         self.группа.setExclusive(True)
+        self.платформа_кнопки["iphone"].setChecked(True)
         for поле in (self.имя, self.телефон, self.imei1, self.imei2):
             поле.clear()
         self.ошибка.setText("")
@@ -280,10 +307,17 @@ class StartScreen(Screen):
                 return ключ
         return None
 
+    def платформа(self):
+        for ключ, b in self.платформа_кнопки.items():
+            if b.isChecked():
+                return ключ
+        return "iphone"
+
     # ---------- данные ----------
     def данные(self):
         имеи = [чистый_imei(self.imei1.text()), чистый_imei(self.imei2.text())]
-        return {"состояние": self.состояние(), "имя": self.имя.text().strip(),
+        return {"состояние": self.состояние(), "платформа": self.платформа(),
+                "имя": self.имя.text().strip(),
                 "телефон": нормальный_телефон(self.телефон.text()),
                 "imei": [x for x in имеи if x]}
 
@@ -292,6 +326,8 @@ class StartScreen(Screen):
         нет = []
         if not d["состояние"]:
             нет.append("состояние телефона")
+        if d["платформа"] == "android" and d["состояние"] == "новый":
+            нет.append("запечатанный Android здесь не оформляется")
         if self.телефон.text().strip() and not d["телефон"]:
             нет.append("телефон клиента набран неверно")
         if d["состояние"] == "новый":
@@ -308,9 +344,17 @@ class StartScreen(Screen):
 
     def _проверить(self, *_):
         с = self.состояние()
-        self.imei_блок.setVisible(с == "новый")
-        self.подсказка.setText(ПОДСКАЗКИ.get(с) or ПОДСКАЗКА_ПУСТО)
-        self.b_далее.setText("Далее: IMEI → база → Оценка" if с == "новый"
+        android = self.платформа() == "android"
+        self.imei_блок.setVisible(с == "новый" and not android)
+        # запечатанный Android по базе IMEI не читаем: плитка остаётся видна, но не выбирается
+        self.кнопки["новый"].setEnabled(not android)
+        if android and с == "новый":
+            self.подсказка.setText(ПОДСКАЗКА_ANDROID_НОВЫЙ)
+        elif android:
+            self.подсказка.setText(ПОДСКАЗКА_ANDROID if с else ПОДСКАЗКА_ПУСТО)
+        else:
+            self.подсказка.setText(ПОДСКАЗКИ.get(с) or ПОДСКАЗКА_ПУСТО)
+        self.b_далее.setText("Далее: IMEI → база → Оценка" if с == "новый" and not android
                              else ("Далее: подключить телефон" if с else "Далее"))
         self._пометить(self.телефон, bool(self.телефон.text().strip() and not нормальный_телефон(self.телефон.text())))
         self._пометить(self.imei1, bool(self.imei1.text().strip() and not чистый_imei(self.imei1.text())))

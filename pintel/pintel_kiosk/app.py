@@ -16,7 +16,7 @@ from PySide6.QtGui import QColor, QIcon, QKeySequence, QPainter, QPalette, QShor
 from PySide6.QtWidgets import QApplication, QFrame, QGraphicsScene, QGraphicsView, QMainWindow, QStackedWidget
 
 from pintel_core import phonetest, previous
-from pintel_core.devicelink import apple_service, connect, tether
+from pintel_core.devicelink import android_adb, apple_service, connect, tether
 from pintel_core.devicelink.connect import NO_DEVICE, NO_DRIVER, READY
 from pintel_core.external import ms_update, ocenka
 
@@ -25,7 +25,7 @@ from . import phoneweb
 from . import __version__, config, ui, ui_admin, ui_deal, ui_link, ui_start, ui_update
 from .client import Client, ServerError
 from .config import data_dir
-from .worker import Pipeline, SealedPipeline, log_line, забрать_логи, убрать_старое
+from .worker import AndroidPipeline, Pipeline, SealedPipeline, log_line, забрать_логи, убрать_старое
 from pintel_core.external import ocenka_media as _ом
 
 # Режим обновления МойСклада: сколько секунд ждать ответ бота (он ходит в МойСклад несколькими
@@ -320,6 +320,10 @@ class KioskWindow(QMainWindow):
         self.s_start.отмена.connect(self.go_home)
         self.анкета, self.статус_сделки, self.переклассификация = {}, None, None
         self.sealed = None
+        # Android по кабелю: поток чтения, подменяемое в тестах окружение (adb, телефон),
+        # связь с телефоном после чтения (для теста на нём и уборки) и адрес страницы теста
+        self.android, self.android_окр, self._android_связь = None, None, None
+        self.ссылка_теста = ""
         self.обновление = None
         self.обновление_ставится = False
         self.закрыты = False                     # сервер закрыл эту машину или точку
@@ -1044,7 +1048,8 @@ class KioskWindow(QMainWindow):
             if state == NO_DEVICE:
                 self.wait_unplug = False
             elif (state == READY and count and not self.wait_unplug and not self.last
-                  and self.анкета.get("состояние") != "новый"):
+                  and self.анкета.get("состояние") != "новый"
+                  and self.анкета.get("платформа") != "android"):
                 self.start_check()
         elif self.state == "scanning":
             if state == NO_DEVICE and self.pipeline:
@@ -1648,6 +1653,14 @@ class KioskWindow(QMainWindow):
         self.s_work.set_клиент(self.анкета.get("имя"), self.анкета.get("телефон"))
         self.s_work.set_состояние(ocenka.состояние_словами(self.анкета.get("состояние")))
         self.show_screen(self.s_work)
+        if self.анкета.get("платформа") == "android":
+            # Android: не служба Apple, а командная строка по кабелю; телефон появляется,
+            # когда клиент включит на нём отладку — поток ждёт его сам
+            self.s_work.режим(False)
+            self.s_work.режим_android()
+            self.state = "work"
+            self.start_android()
+            return
         if self.анкета.get("состояние") == "новый":
             self.s_work.режим(True, self.анкета.get("imei") or [])
             self.state = "work"
@@ -1692,6 +1705,80 @@ class KioskWindow(QMainWindow):
             return
         self.s_work.set_step("passport", "fail", "не удалось")
         self.s_work.set_trouble("Не получилось проверить по базе: " + text)
+
+    # ---------- Android по кабелю ----------
+    def start_android(self):
+        """Android: adb → ждём телефон → паспорт, IMEI, объём, замки → реестр РФС → отчёт."""
+        if self.android and self.android.isRunning():
+            self.android.cancel.set()
+            self.android.wait(3000)
+        self.last, self._android_связь = None, None
+        self.android = AndroidPipeline(self.cfg, self.client, окр=self.android_окр, parent=self)
+        self.android.step.connect(self.s_work.set_step)
+        self.android.подсказка.connect(self.s_work.подсказка_android)
+        self.android.done.connect(self.on_android_done)
+        self.android.failed.connect(self.on_android_failed)
+        self.android.start()
+
+    def on_android_done(self, result):
+        if self.state != "work" or self.анкета.get("платформа") != "android":
+            return
+        self.last = result
+        rep = result["report"]
+        self._android_связь = dict(result.get("android") or {})
+        self.s_work.показать(rep)
+        self._классифицировать(rep)
+        self._спросить_историю(rep, None)
+        if not self.код_медиа:
+            self.новый_код_медиа()
+        self._цена_пересчитать()
+        # телефон на кабеле — страницу теста открываем на нём сами, QR клиенту не нужен
+        self._android_тест()
+
+    def on_android_failed(self, text):
+        if self.state != "work":
+            return
+        self.s_work.set_step("connect", "fail", "не удалось")
+        self.s_work.set_trouble("Android не прочитался: " + text)
+
+    def _android_тест(self):
+        """Открыть тест на телефоне клиента по кабелю — когда и телефон прочитан, и адрес
+        страницы известен (он приходит с сервера отдельно и может опоздать)."""
+        св = self._android_связь
+        if not св or св.get("тест_открыт") or not self.ссылка_теста or self.s_work._тест_закрыт():
+            return
+        св["тест_открыт"] = True
+        окр = self.android_окр or android_adb.Система()
+        adb, сер, apk, ссылка = св["adb"], св["серийник"], св.get("apk"), self.ссылка_теста
+        self._run(lambda: android_adb.тест_на_телефоне(окр, adb, сер, ссылка, apk),
+                  ok=self._android_тест_открыт,
+                  err=lambda e: self._android_тест_открыт({"ошибка": str(e)}))
+
+    def _android_тест_открыт(self, итог):
+        итог = dict(итог or {})
+        if self._android_связь is not None and итог.get("пакет"):
+            self._android_связь["пакет"] = итог["пакет"]       # снять при уборке
+        if итог.get("ошибка"):
+            log_line("android: тест на телефоне не открылся — " + str(итог["ошибка"]))
+            self.s_work.показать_тест(self.ссылка_теста,
+                                      "По кабелю тест не открылся — пусть клиент отсканирует код.")
+            return
+        log_line(f"android: тест открыт на телефоне ({итог.get('как')})"
+                 + (f"; {итог['заметка']}" if итог.get("заметка") else ""))
+        self.s_work.показать_тест(self.ссылка_теста,
+                                  "Тест уже открыт на телефоне клиента по кабелю — код сканировать не нужно.")
+
+    def _android_убрать(self):
+        """Конец сделки: снять своё приложение, убрать проброс порта, выключить отладку.
+        Что вернуть на телефоне руками (Auto Blocker) — сказано сотруднику на экране итога."""
+        св, self._android_связь = self._android_связь, None
+        if not св:
+            return
+        окр = self.android_окр or android_adb.Система()
+        adb, сер, пакет = св["adb"], св["серийник"], св.get("пакет")
+        log_line("android: уборка — " + ("снимаем приложение, " if пакет else "") + "выключаем отладку")
+        self._run(lambda: android_adb.убрать(окр, adb, сер, пакет),
+                  err=lambda e: log_line(f"android: уборка не удалась — {e}"))
 
     def _клиент_вернулся(self, сделка):
         """Сотрудник нажал «Клиент вернулся по сделке № …»: в журнал, остальное — посылкой."""
@@ -1817,6 +1904,9 @@ class KioskWindow(QMainWindow):
                 "не_прочиталось": ocenka.незакрытое(rep),
                 "сверка_нужна": ocenka.сверка_нужна(rep),
                 "shop_id": магазин,
+                # iPhone или Android: у Android нет процента батареи и panic full, и посылка
+                # собирается без них (ocenka.проверить_готовность)
+                "платформа": self.анкета.get("платформа") or "iphone",
             }
         # Сотрудник сказал «закрыть нечем» (кнопка «Оценит человек») — список незакрытого
         # едет боту своими словами. По нему бот снимает автоцену и зовёт администратора:
@@ -2219,6 +2309,9 @@ class KioskWindow(QMainWindow):
         прежние = [] if (self.тест_телефона or self._тест_закрыт()) else self.коды_теста
         self.тест_телефона = {}
         self.тест_через_сервер = False
+        self.ссылка_теста = ""
+        if self._android_связь:
+            self._android_связь["тест_открыт"] = False   # новый код — открыть на телефоне заново
         self.тест_опрос.stop()
         self.код_теста = ocenka_media.новый_код(16)      # длиннее: этот код живёт в интернете
         self.коды_теста = (прежние + [self.код_теста])[-3:]
@@ -2244,9 +2337,11 @@ class KioskWindow(QMainWindow):
             self._тест_по_локальной_сети(токен, "сервер не дал адрес")
             return
         self.тест_через_сервер = True
+        self.ссылка_теста = ссылка
         self._экран_проверок().показать_тест(ссылка)
         self.тест_опрос.start(3000)
         log_line(f"тест на телефоне: домен, ссылка {ссылка}")
+        self._android_тест()
 
     def _тест_по_локальной_сети(self, токен, почему_так=""):
         """Запасной путь: страницу отдаёт мини-сервер в самом киоске. Открывается она только
@@ -2265,7 +2360,9 @@ class KioskWindow(QMainWindow):
                          "Подключите телефон к нему или нажмите «Другой код».")
         else:
             подсказка = "Код откроется только с Wi-Fi точки — подключите телефон к нему."
+        self.ссылка_теста = ссылка
         self._экран_проверок().показать_тест(ссылка, подсказка)
+        self._android_тест()
         log_line(f"тест на телефоне: код {токен}, {почему_так + ' — ' if почему_так else ''}"
                  f"локальная сеть, ссылка {ссылка or 'нет'}")
 
@@ -2386,6 +2483,11 @@ class KioskWindow(QMainWindow):
     def сделка_ушла(self, итог):
         self.s_work.занято("")
         код = итог.get("код") or self.код_медиа
+        if self._android_связь:
+            # отладку касса выключит сама при уходе с экрана; Auto Blocker и отзыв
+            # разрешений — руками, и сказать об этом надо сейчас, пока телефон ещё здесь
+            шаги = android_adb.подсказка_после(self._android_связь.get("производитель"))
+            self.s_work.сказать("На телефоне клиента: " + "; ".join(шаги) + ".", беда=False)
         self.сделка = self._чек_данные(код)
         self._дослать_на_сервер({"чек": dict(self.сделка)})
         if итог.get("через") == "сервер":
@@ -2521,6 +2623,9 @@ class KioskWindow(QMainWindow):
         if self.pipeline and self.pipeline.isRunning():
             self.pipeline.cancel.set()                 # слушатель истории больше не нужен
             self.pipeline.остановить_слушателя()
+        if self.android and self.android.isRunning():
+            self.android.cancel.set()                  # телефон так и не включили — не ждём
+        self._android_убрать()
         self.state = "idle"
         self.last = None
         if self.мс_режим:

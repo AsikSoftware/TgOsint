@@ -56,6 +56,7 @@ QPushButton#ghost:disabled { color: %(ghost)s; border-color: %(border)s; }
 QPushButton#small { background: %(tint)s; color: %(brand)s; border: none; border-radius: 12px;
     font-size: 19px; font-weight: 700; min-height: 48px; padding: 0 22px; }
 QPushButton#small:pressed { background: %(tint_border)s; }
+QPushButton#small:checked { background: %(brand)s; color: #ffffff; }
 QFrame#карточка { background: %(м_карточка)s; border: 1px solid %(м_карточка_край)s;
     border-radius: %(р_карточка)s; }
 QFrame#фокус { background: %(м_фокус)s; border: %(м_фокус_край_px)s solid %(м_фокус_край)s;
@@ -99,6 +100,9 @@ QSS_DEAL = QSS_DEAL_ИСХОДНИК % ПАЛИТРА_QSS
 СТР_СВЕРКА = 6
 # Клиент не сдаёт — почему. Своя страница в стопке: вопрос один, и он последний.
 СТР_ИСХОД = 7
+# Android: клиент включает на телефоне отладку по USB — шаги ему, на экране кассы. Здесь
+# действует клиент, а не сотрудник, поэтому показывать их на кассе можно.
+СТР_ANDROID = 8
 # Шаги сверху и страница, на которую ведёт нажатие по каждому («Проверка» — не страница,
 # по ней не нажимают).
 #
@@ -111,7 +115,7 @@ QSS_DEAL = QSS_DEAL_ИСХОДНИК % ПАЛИТРА_QSS
 ДЛИННАЯ_СТРОКА_ИТОГА = 40
 СТРАНИЦА_ШАГА = {1: СТР_ТЕСТ, 2: СТР_РУЧНАЯ, 3: СТР_ЦЕНА, 4: СТР_МЕДИА}
 ШАГ_СТРАНИЦЫ = {СТР_APPLE: 0, СТР_ТЕСТ: 1, СТР_РУЧНАЯ: 2, СТР_ЦЕНА: 3, СТР_МЕДИА: 4,
-                СТР_ГОТОВО: 4, СТР_СВЕРКА: 0, СТР_ИСХОД: 3}
+                СТР_ГОТОВО: 4, СТР_СВЕРКА: 0, СТР_ИСХОД: 3, СТР_ANDROID: 0}
 # Диагностика кончается одним вопросом — «Что решил клиент?» — и тремя ответами (решение
 # владельца 10.12.2026). До этого внизу стояли «Закрыть» и «Отправить на оценку»: закрытие
 # означало «выбери причину в боте ради бонуса», и две трети закрытий были «Клиент думает» —
@@ -1438,7 +1442,32 @@ class WorkScreen(Screen):
         self.b_исход_назад.clicked.connect(self._исход_назад)
         ил.addWidget(self.b_исход_назад, 0, Qt.AlignLeft)
 
-        for w in (apple, тест, ручная, цена, медиа, готово, сверка, исход):   # порядок — СТР_APPLE…СТР_ИСХОД
+        # --- Android: отладка по USB. Делает клиент на своём телефоне, по шагам с экрана
+        андроид, анл = _фокус("Включите на телефоне «Отладка по USB»")
+        анл.addWidget(label("Касса читает Android по кабелю. Эти шаги клиент делает сам на своём телефоне.",
+                            "muted", wrap=True))
+        анл.addSpacing(10)
+        self.android_шаги = []
+        for i in range(4):
+            строка = QHBoxLayout()
+            строка.setSpacing(16)
+            номер = label(str(i + 1), font_=font(FONT_NUM, 22, W.Bold), color=C["cyan"])
+            номер.setFixedWidth(26)
+            текст = label("", wrap=True, font_=font(FONT_TEXT, 22, W.DemiBold))
+            строка.addWidget(номер)
+            строка.addWidget(текст, 1)
+            анл.addLayout(строка)
+            номер.hide()
+            текст.hide()
+            self.android_шаги.append((номер, текст))
+        анл.addSpacing(8)
+        self.android_ход = label("", wrap=True, font_=font(FONT_TEXT, 20, W.Medium), color=C["cyan"])
+        анл.addWidget(self.android_ход)
+        анл.addStretch(1)
+        анл.addWidget(label("Samsung: переключатель отладки серый, пока включён Auto Blocker.",
+                            "muted", wrap=True))
+
+        for w in (apple, тест, ручная, цена, медиа, готово, сверка, исход, андроид):   # порядок — СТР_APPLE…СТР_ANDROID
             self.правая.addWidget(w)
         return self.правая
 
@@ -1673,6 +1702,33 @@ class WorkScreen(Screen):
             self.правая.setCurrentIndex(self._стр_после_проверок())
         else:
             self.шаги["connect"].set("run", "ждём «Доверять»")
+
+    # Чего у Android не бывает: батареи не смотрим, данных Apple нет, базу IMEI пока не
+    # спрашиваем, на сервер кассы слепка не шлём (отчёт лежит в out/ на точке).
+    СТРОКИ_ANDROID_НЕТ = ("battery", "apple", "sickw", "upload")
+
+    def режим_android(self):
+        """Android по кабелю: свои шаги, справа — что сделать клиенту на телефоне."""
+        for ключ, r in self.шаги.items():
+            r.setVisible(ключ not in self.СТРОКИ_ANDROID_НЕТ)
+        self.аппарат.setText("Android · подключите телефон кабелем")
+        self.подсказка.setText("Клиент включает на телефоне «Отладка по USB» — шаги справа. "
+                               "Старее Android 10 не принимаем.")
+        self.шаги["connect"].set("run", "ждём телефон")
+        self.правая.setCurrentIndex(СТР_ANDROID)
+
+    def подсказка_android(self, шаги, состояние=""):
+        """Шаги клиенту и строка состояния (что касса видит на кабеле сейчас)."""
+        шаги = list(шаги or [])
+        for i, (номер, текст) in enumerate(self.android_шаги):
+            есть = i < len(шаги)
+            номер.setVisible(есть)
+            текст.setVisible(есть)
+            if есть:
+                текст.setText(str(шаги[i]))
+        self.android_ход.setText(str(состояние or ""))
+        if not self.готово and not self.отправлено:
+            self.правая.setCurrentIndex(СТР_ANDROID)
 
     def set_step(self, key, state, text):
         if key in self.шаги:
@@ -2265,8 +2321,11 @@ class WorkScreen(Screen):
         self.готово = True
         self.аппарат.setText(" · ".join(x for x in (
             пас.get("модель"), f"{пам.get('объём_гб')} ГБ" if пам.get("объём_гб") else None) if x))
+        андроид = self.rep.get("android") or {}
         self.аппарат_подробно.setText(" · ".join(x for x in (
-            f"iOS {пас.get('ios')}" if пас.get("ios") else None,
+            f"Android {андроид.get('версия')}" if андроид.get("версия") else
+            (f"iOS {пас.get('ios')}" if пас.get("ios") else None),
+            f"One UI {андроид['oneui']}" if андроид.get("oneui") else None,
             f"IMEI {пас.get('imei')}" if пас.get("imei") else None) if x))
         self._очистить_итоги()
 
@@ -2274,7 +2333,8 @@ class WorkScreen(Screen):
         здоровье = бат.get("здоровье_%")
         self.кольцо.set(здоровье)
         if здоровье is None:
-            self.вердикт_подпись.setText("не прочиталась")
+            # у Android батарею не смотрим — это не «не прочиталась», и писать так нельзя
+            self.вердикт_подпись.setText("батарею не смотрим" if андроид else "не прочиталась")
         else:
             self.вердикт_подпись.setText(циклов(бат["циклы"]) if бат.get("циклы") is not None
                                          else "циклы не прочитались")
@@ -2322,6 +2382,16 @@ class WorkScreen(Screen):
             цвет_рфс = (C["muted"] if not r.get("ok") else
                         {rfs_mod.VERIFIED: C["ok"], rfs_mod.BLOCKED: C["badtext"]}.get(r.get("verdict"), C["warntext"]))
             self._строка_итога(f"РФС · {r.get('imei')}", rfs_mod.словами(r), цвет_рфс)
+        if андроид:                                              # замки и прошивка Android
+            взлом = андроид.get("взлом") or []
+            self._строка_итога("Прошивка", "; ".join(взлом) if взлом else "родная, загрузчик закрыт",
+                               C["badtext"] if взлом else C["ok"])
+            акк = андроид.get("аккаунты_google")
+            self._строка_итога("Аккаунт Google",
+                               "не прочитался" if акк is None else (f"остался ({акк}) — выйти" if акк else "нет"),
+                               C["muted"] if акк is None else (C["badtext"] if акк else C["ok"]))
+            if андроид.get("управление") is True:
+                self._строка_итога("Управление", "корпоративный (device owner)", C["badtext"])
         if self.rep.get("запечатанный"):                       # что знаем о коробке из базы IMEI
             for имя, ключ in (("Активация", "активация"), ("Гарантия", "гарантия"),
                               ("Куплен", "дата_покупки"), ("Страна покупки", "страна_покупки")):
@@ -2380,6 +2450,8 @@ class WorkScreen(Screen):
         from pintel_core.external import ocenka
         if self.rep.get("запечатанный"):
             подпись = "Запечатанный: SIM-лоток по кабелю не читается — отметьте сами."
+        elif self.rep.get("android") and not пас.get("sim"):
+            подпись = "Android: SIM в телефоне нет — есть ли лоток, отметьте сами."
         elif ocenka.лоток_определён(пас):
             подпись = ""
         else:

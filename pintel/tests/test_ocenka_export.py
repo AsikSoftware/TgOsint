@@ -116,6 +116,31 @@ def test_readiness_checks_only_what_the_point_can_know():
         assert слово in str(e.value)
 
 
+def test_a_deal_without_buyout_needs_only_what_the_bot_needs():
+    """Клиент не сдаёт или подумает: бот с такой сделки спрашивает модель, объём, IMEI и
+    точку (kiosk_core.проверить_для_закрытия) — и сборка посылки обязана спрашивать столько
+    же. 12.12.2026: телефон не отдал panic full, клиент уходил, экран кассы ответ пустил,
+    а посылка 17 раз подряд упиралась в «не хватает: ошибка Panic full»."""
+    данные = {"модель": "iPhone 15 Pro Max", "память": 256, "imei": "350585886690250",
+              "акб": None, "статус_ремонта": None, "цвет": None, "panic_full": None,
+              "без_выкупа": True}
+    ocenka.проверить_готовность(данные, клиент=False)              # не сдаёт — контакта нет
+    сделка = ocenka.посылка(данные, "7KQ4M", клиент=False)["сделка"]
+    assert сделка["panic_full"] is None and sделка_без_цены(сделка)
+    # подумает — контакт нужен, остальное по-прежнему не требуется
+    with pytest.raises(ocenka.ОшибкаЭкспорта) as e:
+        ocenka.проверить_готовность(данные)
+    assert "имя и телефон клиента" in str(e.value) and "Panic full" not in str(e.value)
+    # а «сдаёт» без обязательного — по-прежнему стена: цена была бы выдумкой
+    with pytest.raises(ocenka.ОшибкаЭкспорта) as e:
+        ocenka.проверить_готовность({**данные, "без_выкупа": False}, клиент=False)
+    assert "Panic full" in str(e.value) and "цвет" in str(e.value)
+
+
+def sделка_без_цены(сделка) -> bool:
+    return not сделка.get("price_grade_auto")
+
+
 def test_export_names_everything_missing_at_once():
     """Сотруднику нужен полный список недостающего, а не по одному за отправку."""
     with pytest.raises(ocenka.ОшибкаЭкспорта) as e:

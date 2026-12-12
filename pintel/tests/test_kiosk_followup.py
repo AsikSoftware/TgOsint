@@ -114,6 +114,8 @@ def test_the_sql_asks_the_right_deals_and_closes_the_overdue_ones(модуль):
     assert "d.status_id = :s" in ждут and "d.created >= :since" in ждут
     assert "make_interval(hours => :h)" in ждут and "f.asked_count < :max" in ждут
     assert "u.chat_id IS NOT NULL" in ждут and "timezone('Asia/Almaty', now())" in ждут
+    # без видео сделку не спрашивают: по «✅ Выкупили» её выкупили бы без единого кадра
+    assert "COALESCE(d.video_phone, '') <> ''" in ждут
     просроченные = " ".join(str(модуль.ПРОСРОЧЕННЫЕ).split())
     assert "UPDATE devices SET status_id = :closed, comment_close = :reason" in просроченные
     assert "make_interval(days => :d)" in просроченные and "RETURNING id" in просроченные

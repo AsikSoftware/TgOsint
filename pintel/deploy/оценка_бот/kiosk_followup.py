@@ -65,6 +65,9 @@ log = logging.getLogger(__name__)
 
 # Время в `devices.created` — алматинское без пояса (так пишет сама Оценка), поэтому и
 # сравниваем с алматинским «сейчас», а не с now() сервера (он в UTC).
+# Сделку без видео не спрашиваем: по кнопке «✅ Выкупили» её выкупили бы без единого кадра
+# телефона, а владелец 12.12.2026 запретил показывать такие сделки в боте вовсе. Они и так
+# закрыты с рождения (kiosk_media.ПРИЧИНА_ДУМАЕТ); условие — на случай старых строк.
 СЕЙЧАС = "timezone('Asia/Almaty', now())"
 
 ЖДУТ_ВОПРОСА = text(f"""
@@ -75,6 +78,7 @@ log = logging.getLogger(__name__)
     WHERE d.status_id = :s AND d.created >= :since
       AND d.created <= {СЕЙЧАС} - make_interval(hours => :h)
       AND u.chat_id IS NOT NULL
+      AND COALESCE(d.video_phone, '') <> ''
       AND (f.device_id IS NULL
            OR (f.answer IS NULL AND f.asked_count < :max AND f.ask_again_at <= {СЕЙЧАС}))
     ORDER BY d.id

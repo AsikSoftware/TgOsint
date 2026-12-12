@@ -204,6 +204,10 @@ def update_from_kiosk(db, kiosk, ev: Evaluation, report: dict, snapshot_patch: d
         ev.colour = _строка(Evaluation, "colour",
                             colours.цвет(rep.get("цвет_сотрудником")
                                          or _словарь(rep.get("паспорт")).get("цвет")))
+    # Объём запечатанного — с коробки, со слов сотрудника (база IMEI его не назвала): как и
+    # цвет, пустую колонку заполняем, заполненную не трогаем.
+    if not ev.capacity_gb and _целое(rep.get("объём_сотрудником")):
+        ev.capacity_gb = _целое(rep.get("объём_сотрудником"))
     price = _словарь(rep.get("цена"))
     if _целое(price.get("цена")) and ev.status not in (ST_BOUGHT, ST_DECLINED):
         ev.price_offer = _целое(price.get("цена"))

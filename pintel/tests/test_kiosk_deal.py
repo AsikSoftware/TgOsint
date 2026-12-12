@@ -374,6 +374,96 @@ def test_sealed_phone_goes_by_imei_without_the_cable(окно, monkeypatch):
     assert not запуски, "запечатанный кабелем не читается"
 
 
+def test_a_sealed_phone_without_a_storage_size_from_the_imei_base_takes_it_from_the_box(окно, monkeypatch):
+    """12.12.2026, точка 7/12: по новому iPhone 17 база IMEI ответила «iPhone 17» — без объёма
+    и без цвета. Цвет сотрудник выбрал кнопкой, а объём ввести было негде: касса ждала его
+    только от базы, посылку было не собрать («не хватает: объём памяти»), и телефон
+    оформляли в боте руками. Теперь объём берут с коробки кнопкой, и это слово, как цвет,
+    записывается в нашу оценку и едет оценщику."""
+    from PySide6.QtWidgets import QApplication
+    from pintel_core.external import ocenka
+    from pintel_kiosk import worker
+    окно.cfg.update({"ocenka_bot": "PintelOlxBot"})
+    окно.client.sickw = lambda imei, services=None: {
+        "модель": "iPhone 17", "модель_строка": "iPhone 17", "объём_гб": None, "цвет": None,
+        "активация": "Not Activated", "активирован": False, "в_чёрном_списке": False, "все_поля": {}}
+    monkeypatch.setattr(worker.rfs, "проверить", lambda imeis, cache_dir=None, proxy=None, **kw: [
+        {"imei": i, "verdict": "verified", "status_text": "Верифицирован", "deadline": None, "text": "ок", "ok": True}
+        for i in imeis])
+    окно.начать_сделку()
+    окно.анкета_готова({"состояние": "новый", "имя": "Зама", "телефон": "+77058837953",
+                        "imei": ["350585886690250", "350585881725184"]})
+    assert окно.sealed is not None and окно.sealed.wait(5000)
+    for _ in range(20):
+        QApplication.processEvents()
+        if окно.last:
+            break
+    э = окно.s_work
+    assert окно.last and окно.last.get("запечатанный")
+    assert э.объём_нужен and not э.объём_блок.isHidden(), "кнопки объёма обязаны быть на экране"
+    assert э.цвет_нужен and not э.цвет_блок.isHidden()
+    assert "объём" in э.ошибка.text().lower() and "sickw" not in э.ошибка.text().lower(), \
+        "сотруднику говорят про коробку, а не про настройку службы"
+    э._цвет_нажат("WHITE")
+    assert not э.b_отправить.isEnabled() and "объём" in э.почему_нельзя().lower()
+    assert "коробки" in э._чего_ждём_для_цены()
+    with pytest.raises(ocenka.ОшибкаЭкспорта):             # пока объёма нет — посылку не собрать
+        окно._собрать_посылку(э.данные(), клиент_нужен=False)
+
+    окно.client.enabled = True
+    окно.last["server"] = {"id": 77}
+    дослано = {}
+    monkeypatch.setattr(окно.client, "update_evaluation",
+                        lambda ev_id, report, snapshot_patch=None: дослано.update(
+                            id=ev_id, report=report, слепок=snapshot_patch))
+    э._объём_нажат(256)
+    for поток in окно.tasks:
+        поток.wait(5000)
+    for _ in range(20):
+        QApplication.processEvents()
+    assert э.объём_выбран == 256 and э.объём_кнопки[256].isChecked()
+    assert "объём" not in э.почему_нельзя().lower()
+    assert дослано.get("id") == 77, "объём с коробки обязан дойти до нашей оценки"
+    assert дослано["report"]["объём_сотрудником"] == 256 and дослано["слепок"]["объём_сотрудником"] == 256
+    посылка = окно._собрать_посылку(э.данные(), клиент_нужен=False)
+    assert посылка["сделка"]["model"] == "iPhone 17" and посылка["сделка"]["ddr"] == 256
+    assert посылка["сделка"]["color"] == "WHITE"
+    строки = посылка.get("не_прочиталось") or []
+    assert any("с коробки" in x and "256 ГБ" in x for x in строки), строки
+    assert not any("модель или объём" in x for x in строки), строки
+    # то же нажатие второй раз сервер не беспокоит
+    дослано.clear()
+    э._объём_нажат(256)
+    assert дослано == {}
+    # новая сделка — выбор снят, блока нет
+    окно.начать_сделку()
+    assert э.объём_выбран is None and э.объём_блок.isHidden() and not э.объём_нужен
+
+
+def test_a_sealed_phone_whose_storage_the_imei_base_named_asks_nothing(окно, monkeypatch):
+    """База назвала объём — кнопок нет, выбирать нечего (слово базы старше)."""
+    from PySide6.QtWidgets import QApplication
+    from pintel_kiosk import worker
+    окно.cfg.update({"ocenka_bot": "PintelOlxBot"})
+    окно.client.sickw = lambda imei, services=None: {
+        "модель": "iPhone 15 Pro", "объём_гб": 256, "цвет": "натуральный титан",
+        "активация": "Not Activated", "активирован": False, "в_чёрном_списке": False, "все_поля": {}}
+    monkeypatch.setattr(worker.rfs, "проверить", lambda imeis, cache_dir=None, proxy=None, **kw: [])
+    окно.начать_сделку()
+    окно.анкета_готова({"состояние": "новый", "имя": "Зама", "телефон": "+77058837953",
+                        "imei": ["350585886690250"]})
+    assert окно.sealed is not None and окно.sealed.wait(5000)
+    for _ in range(20):
+        QApplication.processEvents()
+        if окно.last:
+            break
+    э = окно.s_work
+    assert not э.объём_нужен and э.объём_блок.isHidden() and э.данные()["объём"] is None
+    посылка = окно._собрать_посылку(э.данные(), клиент_нужен=False)
+    assert посылка["сделка"]["ddr"] == 256
+    assert not any("с коробки" in x for x in (посылка.get("не_прочиталось") or []))
+
+
 def test_send_needs_the_client(окно):
     """Без имени и телефона сделку не создать — кнопка должна быть недоступна, а не
     выдавать ошибку после нажатия. Цену не спрашиваем вовсе: её считает бот."""

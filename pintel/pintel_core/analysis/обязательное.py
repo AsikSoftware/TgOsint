@@ -61,7 +61,8 @@ Android (словарь `android` в отчёте, см. `analysis/android.py`) 
      lambda rep: len(str(_пас(rep).get("серийник") or "").strip()) >= 8,
      "по нему сверяются детали и прошлые проверки"),
     ("память", "объём памяти",
-     lambda rep: (rep.get("память") or {}).get("объём_гб") is not None,
+     lambda rep: ((rep.get("память") or {}).get("объём_гб") is not None
+                  or _непусто(rep.get("объём_сотрудником"))),   # запечатанный: с коробки
      "это строка прайса"),
     ("батарея", "здоровье батареи",
      lambda rep: (rep.get("батарея") or {}).get("здоровье_%") is not None,

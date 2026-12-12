@@ -293,3 +293,25 @@ def test_the_colour_the_employee_named_survives_a_rebuilt_report():
     assert rep["цвет_сотрудником"] == "Чёрный"
     assert обяз.не_прочитано(rep) == [], "цвет назвали — пункт обязан быть закрыт"
     assert not any("цвет" in str(x) for x in rep["не_прочиталось"]), rep["не_прочиталось"]
+
+
+def test_the_storage_size_named_by_the_employee_lives_in_the_report_too():
+    """Объём с коробки касса досылает слепком, как цвет; пересборка отчёта на сервере
+    обязана его сохранить, иначе в записи останется «база не назвала», которого уже нет."""
+    import os
+    from pintel_core import reference
+    from pintel_core.analysis import report as report_mod
+    from pintel_core.analysis import обязательное as обяз
+    from pintel_core.devicelink import snapshot
+    HERE = os.path.dirname(os.path.abspath(__file__))
+    snap, _ = reference.load_bundle(
+        os.path.join(HERE, "fixtures_real", "эталоны", "эталон_iPhone-14-Pro_iOS26.5.zip"),
+        loads=snapshot.loads)
+    snap["объём_сотрудником"] = 256
+    rep = report_mod.build(snap)
+    assert rep["объём_сотрудником"] == 256
+    snap["объём_сотрудником"] = "не число"
+    assert report_mod.build(snap)["объём_сотрудником"] is None
+    rep["память"] = {"объём_гб": None}
+    rep["объём_сотрудником"] = 256
+    assert "память" not in [к for к, _н, _з in обяз.не_прочитано(rep)], "объём назвали — пункт закрыт"

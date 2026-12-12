@@ -565,6 +565,32 @@ def test_the_colour_choice_fits_even_with_the_longest_set(открыть, отч
     список.deleteLater()
 
 
+def test_a_sealed_phone_without_colour_and_storage_shows_both_choices_and_fits(открыть, крупный_шрифт):
+    """12.12.2026, iPhone 17 на точке 7/12: база IMEI не дала ни цвета, ни объёма. На экране
+    стоят оба блока кнопок — цвета и объёма с коробки, — и карточка обязана вместить их на
+    каждой странице шага, не выдавив заметку; крупным шрифтом тоже."""
+    from pintel_core.analysis import sealed
+    экран = открыть(ui_deal.WorkScreen, "16/38 Pintel")
+    экран.set_клиент("Зама", "+77058837953")
+    имеи = ["350585886690250", "350585881725184"]
+    экран.режим(True, имеи)
+    rep = sealed.build({"модель": "iPhone 17", "объём_гб": None, "цвет": None,
+                        "активация": "Not Activated", "активирован": False}, имеи)
+    экран.показать(rep)
+    assert not экран.цвет_блок.isHidden() and not экран.объём_блок.isHidden()
+    assert len(экран.объём_кнопки) == len(ui_deal.ОБЪЁМЫ_С_КОРОБКИ)
+    for страница in (ui_deal.СТР_РУЧНАЯ, ui_deal.СТР_ЦЕНА, ui_deal.СТР_МЕДИА):
+        экран.правая.setCurrentIndex(страница)
+        QApplication.processEvents()
+        assert _замечания(экран) == [], f"цвет и объём, страница {страница}"
+    assert экран.комментарий.height() >= 90, "заметке не осталось места"
+    экран._объём_нажат(2048)
+    экран._цвет_нажат(next(iter(экран.цвет_кнопки)))
+    QApplication.processEvents()
+    assert _замечания(экран) == [], "выбраны и цвет, и объём"
+    assert экран.объём_кнопки[2048].text() == "2 ТБ" and экран.объём_кнопки[256].text() == "256 ГБ"
+
+
 def test_the_colour_choice_holds_a_quarter_larger_font(открыть, крупный_шрифт, отчёт):
     экран = открыть(ui_deal.WorkScreen, "16/38 Pintel")
     экран.set_клиент("Зама", "+77058837953")

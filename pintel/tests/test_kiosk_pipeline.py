@@ -76,7 +76,11 @@ class FakeClient:
     def sickw(self, imei, services=None): self.calls.append(("sickw", imei)); return {"в_чёрном_списке": False, "цвет": "чёрный", "все_поля": {"Blacklist Status": "Clean"}}
     def price(self): return None
     def upload(self, payload): self.calls.append(("upload", payload["client_id"])); return {"id": 7, "номер": 3, "ссылка_отчёта": "http://x/r/1"}
-    def update_evaluation(self, ev_id, report, snapshot_patch=None): self.calls.append(("update", ev_id, list(snapshot_patch or {}))); return {"ok": True}
+    def update_evaluation(self, ev_id, report, snapshot_patch=None):
+        # как httpx: тело запроса — обычный JSON, байты из доменов слепка в него не проходят
+        # (12.12.2026: добор памяти падал на этом по 8–9 раз в день, и до сервера не доходил)
+        json.dumps({"report": report, "snapshot_patch": snapshot_patch})
+        self.calls.append(("update", ev_id, list(snapshot_patch or {}))); return {"ok": True}
 
 
 @pytest.fixture(autouse=True)
@@ -655,6 +659,8 @@ def test_an_answer_the_phone_thought_up_late_reaches_the_report_and_the_deal(fak
         await сбор.собрать(ждать=0.05)                 # не дождались — вопрос остаётся в работе
         усечённый = _без_диска(snap)
         усечённый["domains"].pop(ДОМЕН, None)
+        # в доменах живут байты (NANDInfo и прочие blob'ы) — досылка обязана их пережить
+        усечённый["domains"]["com.apple.test.blob"] = {"Blob": b"\x00\x01\x02"}
         await сбор.собрать(усечённый)
         return усечённый
 
@@ -681,7 +687,7 @@ def test_an_answer_the_phone_thought_up_late_reaches_the_report_and_the_deal(fak
     assert слепок["domains"].get(ДОМЕН) == snap["domains"][ДОМЕН], "поздний ответ не дошёл до слепка"
     assert "домены_без_ответа" not in слепок["quality"], "пометка «не ответил» не снята"
     assert поздние and поздние[-1]["report"], "экран кассы о позднем ответе не узнал"
-    assert [c for c in client.calls if c[0] == "update"], "оценку на сервере не дописали"
+    assert [c for c in client.calls if c[0] == "update" and "domains" in c[2]], "оценку на сервере не дописали"
     p.cancel.set()
     p.wait(3000)
     assert all(с.закрыто for с in соединения), "боковые соединения не закрыты"

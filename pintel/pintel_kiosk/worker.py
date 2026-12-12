@@ -657,9 +657,13 @@ class Pipeline(QThread):
         self._reference(snap, rep)
         if server and server.get("id") and not server.get("локально") and self.client.enabled:
             try:
+                # Заплатка слепка — через snapshot.dumps, как и сам слепок при загрузке: в доменах
+                # лежат байты (NANDInfo и прочие blob'ы), а тело запроса — обычный JSON. До
+                # 12.12.2026 добор памяти падал здесь по 8–9 раз в день, и дочитанное после
+                # отчёта до сервера не доходило.
                 await asyncio.to_thread(
                     self.client.update_evaluation, server["id"], json.loads(snapshot.dumps(rep)),
-                    {"domains": snap.get("domains"), "quality": snap.get("quality")})
+                    json.loads(snapshot.dumps({"domains": snap.get("domains"), "quality": snap.get("quality")})))
             except ServerError as e:
                 log_line(f"обновление оценки не ушло: {e}")
         if not self.cancel.is_set():
@@ -933,8 +937,8 @@ class Pipeline(QThread):
                     # циклу событий читается журнал телефона и дособирается остаток
                     await asyncio.to_thread(
                         self.client.update_evaluation, server["id"], json.loads(snapshot.dumps(rep)),
-                        {"repair_history": items, "repair_history_raw": raw,
-                         "repair_history_meta": getattr(listener, "meta", None)})
+                        json.loads(snapshot.dumps({"repair_history": items, "repair_history_raw": raw,
+                                                   "repair_history_meta": getattr(listener, "meta", None)})))
                 except ServerError as e:
                     log_line(f"обновление оценки не ушло: {e}")
             self._step("apple", "done", "получена")

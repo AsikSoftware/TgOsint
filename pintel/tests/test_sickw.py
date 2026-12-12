@@ -163,3 +163,26 @@ def test_sealed_service_fields_are_read():
     assert n["продано"] == "Apple Retail"
     assert sickw.normalize({"Model": "iPhone 12 64GB Black", "Activation Status": "Activated"})["активирован"] is True
     assert sickw.normalize({"Model": "iPhone 12 64GB Black"})["активирован"] is None
+
+
+def test_plain_description_of_the_colour_and_capacity_service_is_read():
+    """Служба 161 отдаёт одну строку без запятых, цвет — ПОСЛЕ объёма: 'iPhone 17 256GB White'.
+    12.12.2026 служба 147 по запечатанному iPhone 17 описания не дала вовсе, и касса
+    осталась без объёма и цвета; 161 за 2 цента закрывает ровно это."""
+    n = sickw.normalize({"IMEI Number": "35XXXXXXXXXXXXX", "Model Description": "iPhone 17 256GB White",
+                         "Part Number": "MG6X4"})
+    assert (n["модель"], n["объём_гб"], n["цвет"]) == ("iPhone 17", 256, "WHITE")
+    n = sickw.normalize({"Model Description": "iPhone 13 Pro 128GB Graphite"})
+    assert (n["модель"], n["объём_гб"], n["цвет"]) == ("iPhone 13 Pro", 128, "GRAPHITE")
+    # вместе с паспортом службы 147, где модель есть, а объёма и цвета нет
+    n = sickw.merge([
+        {"служба": 147, "все_поля": {"Model": "iPhone 17", "Model Name": "iPhone 17",
+                                     "Activation Status": "Not Activated", "iCloud Lock": "OFF"}},
+        {"служба": 161, "все_поля": {"Model Description": "iPhone 17 256GB White"}},
+    ])
+    assert (n["модель"], n["объём_гб"], n["цвет"], n["активирован"]) == ("iPhone 17", 256, "WHITE", False)
+    # описание GSX с запятыми читается как раньше, хвост за объёмом там — регион, не цвет
+    n = sickw.normalize({"Model Description": "IPHONE 15 PRO,NAJP,256GB,NAT"})
+    assert (n["модель"], n["объём_гб"], n["цвет"]) == ("iPhone 15 Pro", 256, "NATURAL")
+    assert sickw.parse_plain_description("IPHONE 14 PRO GOLD 256GB-RUS").get("цвет") is None
+    assert sickw.normalize({"Model Description": "IPHONE 14 PRO GOLD 256GB-RUS"})["цвет"] == "GOLD"

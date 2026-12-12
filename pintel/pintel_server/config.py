@@ -27,6 +27,8 @@ class Settings:
     # «Blacklist Status»: 09.12.2026 с 16:00 служба 61 отдавала паспорт Apple целиком, а чёрный
     # список — нет, и каждая сделка уходила к оценщику руками. 54 = «WW BLACKLIST STATUS», 4 цента.
     sickw_fallback_services: list = field(default_factory=lambda: _list_int(os.environ.get("PINTEL_SICKW_FALLBACK_SERVICES", "54"), [54]))
+    # Служба описания (модель, объём, цвет; 2 цента) — зовётся, когда основные не дали объём или цвет. 0 — выключено.
+    sickw_description_service: int = field(default_factory=lambda: int(os.environ.get("PINTEL_SICKW_DESCRIPTION_SERVICE", "161") or 0))
     # Таблица заявок с сайта: по ней киоск узнаёт, что по этому IMEI клиенту уже называли
     # цену онлайн. Ссылка живёт в окружении, а не в сборке: репозиторий открытый.
     requests_sheet_url: str = os.environ.get("PINTEL_REQUESTS_SHEET_URL", "")

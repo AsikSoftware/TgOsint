@@ -218,6 +218,38 @@ def test_sickw_via_server_uses_db_cache(app, monkeypatch):
     assert k.post("/api/kiosk/sickw", json={"imei": "123"}, headers=H).status_code == 502
 
 
+def test_the_colour_and_capacity_service_is_asked_only_when_the_main_one_gave_none(app, monkeypatch):
+    """12.12.2026: запечатанный iPhone 17 — служба 147 ответила без описания модели, касса
+    осталась без объёма и цвета. Сервер сам дозапрашивает службу 161 (2 цента) и берёт из
+    неё только описание; когда основная служба объём и цвет назвала, 161 не зовётся."""
+    calls = []
+
+    def fake_get(params, timeout=60):
+        calls.append(int(params["service"]))
+        if int(params["service"]) == 147:
+            return {"status": "success", "result": "Model: iPhone 17<br>Model Name: iPhone 17<br>"
+                    "Activation Status: Not Activated<br>Blacklist Status: CLEAN<br>iCloud Lock: OFF<br>"}
+        if int(params["service"]) == 161:
+            return {"status": "success", "result": "IMEI Number: 490154203237518<br>"
+                    "Model Description: iPhone 17 256GB White<br>Part Number: MG6X4<br>"}
+        return {"status": "success", "result": "Model: iPhone 12 64GB Black [A2403]<br>"
+                "Blacklist Status: CLEAN<br>iCloud Lock: ON<br>"}
+    monkeypatch.setattr(sickw, "_get", fake_get)
+    H = точка("Служба описания")
+    k = TestClient(app)
+    r = k.post("/api/kiosk/sickw", json={"imei": "490154203237518", "services": [147]}, headers=H).json()
+    assert calls == [147, 161]
+    assert (r["модель"], r["объём_гб"], r["цвет"], r["активирован"]) == ("iPhone 17", 256, "WHITE", False)
+    assert r["служба_описания"] == 161 and r["в_чёрном_списке"] is False
+    # второй раз — всё из кэша, в базу IMEI не ходим
+    r = k.post("/api/kiosk/sickw", json={"imei": "490154203237518", "services": [147]}, headers=H).json()
+    assert calls == [147, 161] and r["объём_гб"] == 256 and r["из_кэша"] is True
+    # по кабелю служба 61 описание дала — 161 не нужна
+    r = k.post("/api/kiosk/sickw", json={"imei": "356938035643999"}, headers=H).json()
+    assert calls == [147, 161, 61]
+    assert (r["объём_гб"], r["цвет"]) == (64, "BLACK") and "служба_описания" not in r
+
+
 def test_two_kiosks_asking_the_same_imei_at_once_both_get_an_answer(app, monkeypatch):
     """Две кассы спросили базу IMEI об одном телефоне одновременно.
 

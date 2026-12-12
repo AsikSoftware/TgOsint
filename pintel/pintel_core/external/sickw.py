@@ -25,6 +25,9 @@ from .. import colours
 API = "https://sickw.com/api.php"
 SERVICE_FULL = 61          # iPHONE CARRIER & FMI & BLACKLIST — аппарат на кабеле
 SERVICE_SEALED = 147       # запечатанный: по IMEI с коробки — модель, объём, цвет, активация
+SERVICE_DESCRIPTION = 161  # «iPhone Model Color & Capacity», 2 цента: только модель, объём и цвет.
+                           # Дозапрос сервера, когда основная служба описания не дала
+                           # (12.12.2026: iPhone 17 с коробки — служба 147 без строки описания).
 DEFAULT_SERVICES = (SERVICE_FULL,)
 
 _BLOCK_TAG = re.compile(r"<\s*/?\s*(br|p|div|li|tr|td|th|h[1-6]|ul|ol|table|tbody|hr)\b[^>]*>", re.I)
@@ -187,6 +190,28 @@ def parse_gsx_description(desc):
     return out
 
 
+def parse_plain_description(desc):
+    """Описание без запятых, как отдаёт служба 161: 'iPhone 17 256GB White',
+    'iPhone 13 Pro 128GB Graphite' → {модель, объём_гб, цвет}. Цвет стоит ПОСЛЕ объёма,
+    поэтому `colours.цвет_в_тексте` его не видит: та смотрит только до объёма, где у GSX
+    идёт регион партии. Берём хвост за объёмом, и только если это цвет из закрытого списка."""
+    d = " ".join(str(desc or "").split())
+    if not d or "," in d:
+        return {}
+    m = re.search(r"\b(\d+)\s?(GB|TB)\b", d, re.I)
+    if not m:
+        return {}
+    out = {"объём_гб": int(m.group(1)) * (1024 if m.group(2).upper() == "TB" else 1)}
+    модель = модель_без_цвета(d[:m.start()])
+    if модель:
+        out["модель"] = модель
+    хвост = re.sub(r"[\s,\-/]+", " ", d[m.end():]).strip(" -,/")
+    цвет = colours.известный(хвост) if хвост else None
+    if цвет:
+        out["цвет"] = цвет
+    return out
+
+
 # Слова, которые в описании модели не являются цветом: сама модель, её вариант, объём и
 # номер модели вида A2891. Раньше цвет вырезался одной регуляркой «от начала строки», и она
 # срезала только «iPhone 14 », оставляя вариант: в Оценку уезжало «Цвет: Pro A2891» и
@@ -237,15 +262,17 @@ def _yes(v):
 
 def normalize(raw_fields):
     f = raw_fields
-    gsx = parse_gsx_description(_pick(f, "Model Description"))
+    описание = _pick(f, "Model Description")
+    gsx = parse_gsx_description(описание)
+    plain = parse_plain_description(описание) if not gsx else {}
     model = _pick(f, "Model", "Description") or gsx.get("модель", "")
     cap = re.search(r"\b(\d+)\s?(GB|TB)\b", model, re.I)
     colour_raw = цвет_из_описания(_pick(f, "Model")) or gsx.get("цвет_код", "")
     # Сначала — цвет из закрытого списка; не нашли — ищем его в сплошном описании («IPHONE 14
     # PRO GOLD 256GB-RUS», запятых нет, отдельного поля цвета тоже); и только потом пропускаем
     # незнакомое слово как есть.
-    colour = (colours.известный(colour_raw) or colours.цвет_в_тексте(_pick(f, "Model Description"))
-              or colours.цвет(colour_raw))
+    colour = (colours.известный(colour_raw) or colours.цвет_в_тексте(описание)
+              or plain.get("цвет") or colours.цвет(colour_raw))
     # «BLU» у iPhone 17 Pro — это DEEP BLUE: слово базы сверяем с цветами самой модели
     colour = colours.уточнить(colour, gsx.get("модель") or модель_без_цвета(model))
     blk, blk_flag = _strictest(_all(f, BLK_EXACT, BLK_SUBS), blacklist_flag)
@@ -267,9 +294,10 @@ def normalize(raw_fields):
                       "First Activation Date")
     return {
         "модель_строка": model,
-        "модель": gsx.get("модель") or модель_без_цвета(_pick(f, "Model", "Description")) or None,
+        "модель": (gsx.get("модель") or модель_без_цвета(_pick(f, "Model", "Description"))
+                   or plain.get("модель") or None),
         "объём_гб": ((int(cap.group(1)) * (1024 if cap.group(2).upper() == "TB" else 1)) if cap
-                     else gsx.get("объём_гб")),
+                     else gsx.get("объём_гб") or plain.get("объём_гб")),
         "активация": активация or None,
         "активирован": активация_flag(активация),
         "продано": _pick(f, "Sold By", "Sold To", "Sold by", "Seller", "Sales Channel") or None,

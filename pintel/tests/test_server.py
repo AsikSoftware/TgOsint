@@ -1669,8 +1669,8 @@ def test_a_dead_fallback_service_keeps_the_main_answer_and_names_itself(app, mon
 
 def test_the_history_record_carries_what_the_kiosk_needs_to_continue_a_deal():
     """Сервер отдаёт кассе статус, возраст и «без медиа» каждой сделки Оценки: по ним касса
-    предлагает «Клиент вернулся по сделке № …». Возраст — по алматинским часам Оценки, а не
-    по часам точки."""
+    говорит «Клиент уже был» и кладёт номер прошлой сделки в посылку. Возраст — по
+    алматинским часам Оценки, а не по часам точки."""
     from datetime import datetime
     from types import SimpleNamespace
     from pintel_server.services import history as history_service

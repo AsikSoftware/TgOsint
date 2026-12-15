@@ -156,3 +156,26 @@ def test_the_old_file_is_not_read_at_all(tmp_path, monkeypatch):
 
     config.сохранить_настройки({"ocenka_bot": "ПравильныйБот"}, str(tmp_path))
     assert config.load(str(tmp_path))["ocenka_bot"] == "ПравильныйБот"   # источник один: сервер
+
+
+def test_the_mac_build_is_signed_after_the_last_file_goes_into_the_app():
+    """Мак говорил «программа повреждена» на каждой ручной установке (владелец, 15.12.2026):
+    PyInstaller подписывает .app, а сборка потом кладёт внутрь build_info.json и копию
+    pintel-kiosk — печать подписи ломается, и Gatekeeper отвергает скачанный архив.
+    Подпись обязана идти последней, после всех добавлений, с проверкой печати, и только
+    потом — упаковка; нотаризация — после подписи и до упаковки, иначе печать Apple в архив
+    не попадёт."""
+    путь = os.path.join(КОРЕНЬ, "..", ".github", "workflows", "build-doctor.yml")
+    if not os.path.isfile(путь):
+        pytest.skip("рабочий процесс не в этом дереве")
+    текст = open(путь, encoding="utf-8").read()
+    мак = текст[текст.index("build-macos:"):]
+    метка = мак.index("Contents/MacOS/build_info.json")
+    мост = мак.index("Contents/MacOS/PintelDiagnostics dist/PintelDiagnostics.app/Contents/MacOS/pintel-kiosk")
+    подпись = мак.index("codesign --force --deep --sign - dist/PintelDiagnostics.app")
+    настоящая = мак.index("--options runtime --timestamp --entitlements entitlements.plist")
+    проверка = мак.index("codesign --verify --deep --strict")
+    нотаризация = мак.index("xcrun notarytool submit")
+    упаковка = мак.index('ditto -c -k --sequesterRsrc --keepParent dist/PintelDiagnostics.app "PintelDiagnostics_macOS_')
+    assert max(метка, мост) < min(подпись, настоящая) < проверка < нотаризация < упаковка
+    assert os.path.isfile(os.path.join(КОРЕНЬ, "entitlements.plist")), "без файла разрешений настоящая подпись не соберётся"

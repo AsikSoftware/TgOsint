@@ -230,6 +230,38 @@ jobs:
         # этим именем — чтобы точка на маке переехала сама; запускает мак то, что названо в
         # Info.plist, то есть PintelDiagnostics.
         run: cp dist/PintelDiagnostics.app/Contents/MacOS/PintelDiagnostics dist/PintelDiagnostics.app/Contents/MacOS/pintel-kiosk
+      - name: Подпись программы (последней, после всех добавлений внутрь .app)
+        # PyInstaller подписывает .app сам, но следом сборка кладёт внутрь build_info.json и
+        # копию pintel-kiosk — печать подписи ломается («a sealed resource is missing or
+        # invalid»), и мак, на который архив скачали браузером, пишет «программа повреждена»
+        # (владелец, 15.12.2026: «почему всегда на маках повреждено»). Поэтому подписываем
+        # заново уже после всего и проверяем печать: сборка с ломаной печатью не соберётся.
+        # Есть сертификат Developer ID в секретах — подпись настоящая, с усиленной средой
+        # (так требует нотаризация); нет — своя (ad hoc): мак не скажет «повреждена», но
+        # при первом ручном запуске спросит разрешение, самообновление это не трогает.
+        env:
+          MAC_CERT_P12: ${{ secrets.MAC_CERT_P12 }}
+          MAC_CERT_PASSWORD: ${{ secrets.MAC_CERT_PASSWORD }}
+        run: |
+          if [ -n "$MAC_CERT_P12" ]; then
+            KEYCHAIN="$RUNNER_TEMP/sign.keychain-db"; KEYCHAIN_PASS=$(uuidgen)
+            security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN"
+            security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN"
+            echo "$MAC_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+            security import "$RUNNER_TEMP/cert.p12" -P "$MAC_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
+            security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN" >/dev/null
+            security list-keychains -d user -s "$KEYCHAIN" login.keychain
+            IDENTITY=$(security find-identity -v -p codesigning "$KEYCHAIN" | grep 'Developer ID Application' | head -1 | sed -E 's/.*"(.*)".*/\1/')
+            test -n "$IDENTITY" || (echo "в сертификате нет Developer ID Application" && exit 1)
+            codesign --force --deep --options runtime --timestamp --entitlements entitlements.plist --sign "$IDENTITY" dist/PintelDiagnostics.app
+            echo "MAC_SIGNED=developer-id" >> "$GITHUB_ENV"
+          else
+            codesign --force --deep --sign - dist/PintelDiagnostics.app
+            echo "MAC_SIGNED=adhoc" >> "$GITHUB_ENV"
+          fi
+          codesign --verify --deep --strict --verbose=2 dist/PintelDiagnostics.app
+          codesign -dv dist/PintelDiagnostics.app 2>&1 | grep -E 'Signature|Authority|flags'
       - name: Дымовой тест собранной программы
         # Тесты гоняют исходники, а не собранную программу: сборка doctor-85 ушла на точки
         # без чтения panic full, и поймала это только самопроверка готового exe.
@@ -243,6 +275,20 @@ jobs:
           test -f dist/PintelDiagnostics.app/Contents/Resources/pintel_kiosk/assets/fonts/Inter-Medium.ttf \
             || (echo "в сборке нет шрифтов — экран кассы будет чужим" && exit 1)
           rm -f selftest.txt
+      - name: Нотаризация у Apple (только с настоящей подписью)
+        # Apple проверяет программу и выдаёт печать: тогда мак открывает её без единого
+        # вопроса на любой машине. Без сертификата шаг молча пропускается.
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          if [ "$MAC_SIGNED" != "developer-id" ]; then echo "сертификата нет — без нотаризации"; exit 0; fi
+          test -n "$APPLE_ID" -a -n "$APPLE_TEAM_ID" -a -n "$APPLE_APP_PASSWORD" || (echo "для нотаризации нужны APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD" && exit 1)
+          ditto -c -k --sequesterRsrc --keepParent dist/PintelDiagnostics.app "$RUNNER_TEMP/notarize.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/notarize.zip" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" --wait
+          xcrun stapler staple dist/PintelDiagnostics.app
+          spctl -a -vv -t exec dist/PintelDiagnostics.app
       - name: Упаковать
         # ditto, а не zip: внутри .app есть ссылки на файлы, и обычный zip их портит —
         # распакованная программа не запустится.
